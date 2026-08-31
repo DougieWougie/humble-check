@@ -1,0 +1,16 @@
+{
+  "name": "dougie",
+  "owner": {
+    "name": "Dougie Richardson"
+  },
+  "description": "Dougie Richardson's Claude Code plugins.",
+  "plugins": [
+    {
+      "name": "humble-check",
+      "source": "./",
+      "description": "Check a Humble Bundle against a Calibre library and report what share of it is new.",
+      "category": "productivity",
+      "keywords": ["calibre", "ebooks", "humblebundle", "library"]
+    }
+  ]
+}

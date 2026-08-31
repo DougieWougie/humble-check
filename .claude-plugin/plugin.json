@@ -1,0 +1,19 @@
+{
+  "name": "humble-check",
+  "version": "0.1.0",
+  "description": "Check a Humble Bundle against a Calibre library: which titles are new, and what share of the bundle you don't already own.",
+  "author": {
+    "name": "Dougie Richardson",
+    "email": "me@dougiewougie.com"
+  },
+  "license": "MIT",
+  "keywords": [
+    "calibre",
+    "ebooks",
+    "humblebundle",
+    "library"
+  ],
+  "skills": [
+    "./skills/humble-check"
+  ]
+}
