@@ -10,9 +10,10 @@ The dedupe rule holds here too, in reverse:
 > **A shared title is a candidate for ownership, never proof.**
 
 Humble routinely bundles a newer edition of a book the library already holds,
-and title matching alone can't see that. So every match is printed with its
-library record — authors, pubdate — so the edition can be judged. Only *no
-match* is a certainty.
+and title matching alone can't see that. So every match is printed with the
+bundle's edition and authors (where Humble gives them) beside the library
+record — authors, pubdate — so the edition can be judged. Only *no match* is a
+certainty.
 
 ## Install
 
@@ -70,14 +71,15 @@ the standard library. A Calibre library (a directory holding `metadata.db`).
 python3 skills/humble-check/scripts/bundlecheck.py <bundle-url> <library>
 ```
 
-Fetches the bundle page, parses the JSON blob Humble embeds in it
-(`webpack-bundle-page-data`), and compares each item's subtitle- and
-edition-stripped title against the library. Three buckets come out:
+Fetches the bundle page, parses the bundle data Humble embeds in it (the
+Next.js flight payload, falling back to the older `webpack-bundle-page-data`
+blob), and compares each item's subtitle- and edition-stripped title against
+the library. Three buckets come out:
 
 | Bucket | Meaning |
 |---|---|
 | **NOT IN LIBRARY** | No title match — definitely new, no judgment needed |
-| **OWNED?** | Title matched — printed with the library record so the edition can be judged |
+| **OWNED?** | Title matched — printed with the bundle's edition and authors and the library record, so the edition can be judged |
 | **NEAR** | Token overlap only — usually a distinct book that happens to share words |
 
 Mixed bundles (books alongside audiobooks, software, etc.) are filtered to

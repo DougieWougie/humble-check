@@ -13,9 +13,10 @@ Usage:
   bundlecheck.py https://www.humblebundle.com/books/<slug> <library>
   bundlecheck.py --titles titles.txt <library>      # one title per line
 
-The URL form parses the JSON blob Humble embeds in the page
-(<script id="webpack-bundle-page-data">). If Humble changes that structure
-or blocks the fetch, extract the item titles by any other means, write them
+The URL form parses the bundle data Humble embeds in the page: the Next.js
+flight payload (self.__next_f, bundlePage.tiers[].bundleItems[]), falling
+back to the older <script id="webpack-bundle-page-data">. If Humble changes
+that structure or blocks the fetch, extract the item titles by any other means, write them
 one per line, and use --titles.
 """
 import argparse, json, os, re, sqlite3, sys, unicodedata
@@ -65,8 +66,81 @@ def find_key(obj, key):
     return None
 
 
-def bundle_items(html):
-    """(bundle_name, [(human_name, content_type_or_None)]) from the page HTML."""
+def next_flight(html):
+    """The React Server Components payload a Next.js page streams inline."""
+    out = []
+    for chunk in re.findall(r'self\.__next_f\.push\((\[.*?\])\)</script>',
+                            html, re.DOTALL):
+        try:
+            part = json.loads(chunk)
+        except ValueError:
+            continue
+        if len(part) > 1 and part[0] == 1 and isinstance(part[1], str):
+            out.append(part[1])
+    return ''.join(out)
+
+
+def item_kind(it):
+    """'ebook', 'audio', ... from an item's platforms; None if unlabelled."""
+    plats = [p.lower() for p in it.get('platforms') or [] if isinstance(p, str)]
+    if not plats:
+        return None
+    return 'ebook' if 'ebook' in plats else plats[0]
+
+
+def key_edition(key):
+    """'2nd edition' from an item key like 'fluentpython2ndedition_<bundle>'.
+
+    Keys are '<item>_<bundle>_bookbundle' and <item> may itself hold
+    underscores. Current pages drop the edition from the title; only the key
+    keeps it."""
+    m = re.search(r'(\d+)(?:st|nd|rd|th)?(?:edition|e)$', (key or '').rsplit('_', 2)[0])
+    if not m:
+        return None
+    n = int(m.group(1))
+    suffix = 'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+    return f'{n}{suffix} edition'
+
+
+def nextjs_items(html):
+    """Current page (Next.js, 2026-11): bundlePage.tiers[].bundleItems[].
+
+    Higher tiers repeat lower-tier items as "$e:..." reference strings, so
+    only dict entries are taken, deduplicated by id."""
+    flight = next_flight(html)
+    key = '"bundlePage":'
+    pos = flight.find(key)
+    if pos < 0:
+        return None
+    try:
+        page, _ = json.JSONDecoder().raw_decode(flight, pos + len(key))
+    except ValueError:
+        return None
+    seen = {}
+    for tier in page.get('tiers') or []:
+        for it in tier.get('bundleItems') or []:
+            if isinstance(it, dict) and it.get('title'):
+                seen.setdefault(it.get('id') or it['title'], it)
+    if not seen:
+        return None
+    out = []
+    for it in seen.values():
+        # `developers` holds the authors on book bundles (one comma-joined
+        # name), though it is sometimes empty.
+        authors = ', '.join(d['name'] for d in it.get('developers') or []
+                            if isinstance(d, dict) and d.get('name'))
+        info = '   '.join(x for x in (key_edition(it.get('key')),
+                                      authors and f'authors={authors!r}') if x)
+        out.append((it['title'], item_kind(it), info or None))
+    expected = page.get('totalItems')
+    if isinstance(expected, int) and expected != len(out):
+        print(f'warning: page says {expected} items, parsed {len(out)}',
+              file=sys.stderr)
+    return page.get('title'), out
+
+
+def legacy_items(html):
+    """Pre-2026-11 page: <script id="webpack-bundle-page-data"> JSON blob."""
     blobs = re.findall(
         r'<script[^>]*id="webpack-bundle-page-data"[^>]*>(.*?)</script>',
         html, re.DOTALL)
@@ -87,9 +161,19 @@ def bundle_items(html):
         out = []
         for it in items.values():
             if isinstance(it, dict) and it.get('human_name'):
-                out.append((it['human_name'], it.get('item_content_type')))
+                out.append((it['human_name'], it.get('item_content_type'), None))
         if out:
             return name, out
+    return None
+
+
+def bundle_items(html):
+    """(bundle_name, [(title, content_type_or_None, info_or_None)]).
+
+    info is a display string (edition, authors) where the page gives them."""
+    found = nextjs_items(html) or legacy_items(html)
+    if found:
+        return found
     raise SystemExit(
         'error: no item data found in the page. Humble may have changed the '
         'page structure or blocked the fetch.\n'
@@ -103,7 +187,7 @@ def read_titles(path):
         for line in f:
             line = line.strip()
             if line and not line.startswith('#'):
-                out.append((line, None))
+                out.append((line, None, None))
     if not out:
         raise SystemExit(f'error: no titles in {path}')
     return out
@@ -145,11 +229,12 @@ def main():
     # Filter to ebooks when the bundle labels its items; a mixed bundle's
     # audiobooks and software are not what the library holds.
     skipped = defaultdict(int)
-    if not args.all_types and any(t for _, t in items):
+    if not args.all_types and any(t for _, t, _ in items):
         kept = []
-        for name, t in items:
+        for item in items:
+            t = item[1]
             if t is None or t.lower() == 'ebook':
-                kept.append((name, t))
+                kept.append(item)
             else:
                 skipped[t] += 1
         items = kept
@@ -161,7 +246,8 @@ def main():
     toksets = {bid: frozenset(base(m['title']).split()) for bid, m in b.items()}
 
     missing, matched, near = [], [], []
-    for name, _ in sorted(items, key=lambda x: x[0].lower()):
+    info = {name: i for name, _, i in items}
+    for name, _, _ in sorted(items, key=lambda x: x[0].lower()):
         k = base(name)
         if k and index.get(k):
             matched.append((name, index[k]))
@@ -192,7 +278,8 @@ def main():
             return
         print(f'{label} ({len(bucket)}) -- {note}:')
         for name, ids in bucket:
-            print(f'  - bundle: {name!r}')
+            print(f'  - bundle: {name!r}'
+                  + (f'   [{info[name]}]' if info.get(name) else ''))
             for bid in ids:
                 m = b[bid]
                 print(f'      id={bid:<6} {m["title"]!r}'
