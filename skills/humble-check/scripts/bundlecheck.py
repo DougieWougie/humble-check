@@ -80,12 +80,18 @@ def next_flight(html):
     return ''.join(out)
 
 
+EBOOK_PLATFORMS = frozenset({
+    'ebook', 'epub', 'pdf', 'mobi', 'prc', 'azw', 'azw3', 'cbz', 'cbr', 'djvu',
+    'kobo', 'kindle',
+})
+
+
 def item_kind(it):
     """'ebook', 'audio', ... from an item's platforms; None if unlabelled."""
     plats = [p.lower() for p in it.get('platforms') or [] if isinstance(p, str)]
     if not plats:
         return None
-    return 'ebook' if 'ebook' in plats else plats[0]
+    return 'ebook' if any(p in EBOOK_PLATFORMS for p in plats) else plats[0]
 
 
 def key_edition(key):
@@ -233,7 +239,7 @@ def main():
         kept = []
         for item in items:
             t = item[1]
-            if t is None or t.lower() == 'ebook':
+            if t is None or t.lower() in EBOOK_PLATFORMS:
                 kept.append(item)
             else:
                 skipped[t] += 1

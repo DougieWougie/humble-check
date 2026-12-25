@@ -1,0 +1,148 @@
+package me.dougals.humblecheck
+
+import android.app.Application
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.ui.NavDisplay
+import me.dougals.humblecheck.ui.check.CheckScreen
+import me.dougals.humblecheck.ui.check.CheckViewModel
+import me.dougals.humblecheck.ui.detail.BundleDetailScreen
+import me.dougals.humblecheck.ui.detail.BundleDetailViewModel
+import me.dougals.humblecheck.ui.humble.HumbleLoginScreen
+import me.dougals.humblecheck.ui.library.LibraryScreen
+import me.dougals.humblecheck.ui.library.LibraryViewModel
+
+@Composable
+fun MainNavigation(
+  incomingSharedText: String?,
+  onSharedTextConsumed: () -> Unit,
+) {
+  val backStack = rememberNavBackStack(CheckHome)
+  val checkViewModel: CheckViewModel = viewModel()
+  val libraryViewModel: LibraryViewModel = viewModel()
+
+  val openBundleId by checkViewModel.openBundleEvent.collectAsState()
+
+  LaunchedEffect(incomingSharedText) {
+    if (!incomingSharedText.isNullOrBlank()) {
+      while (backStack.size > 1) backStack.removeLastOrNull()
+      if (backStack.lastOrNull() != CheckHome) {
+        backStack.add(CheckHome)
+      }
+      checkViewModel.handleSharedText(incomingSharedText)
+      onSharedTextConsumed()
+    }
+  }
+
+  LaunchedEffect(openBundleId) {
+    val id = openBundleId
+    if (id != null) {
+      checkViewModel.consumeOpenBundleEvent()
+      backStack.add(BundleDetail(id))
+    }
+  }
+
+  val currentKey = backStack.lastOrNull()
+  val showBottomBar = currentKey is CheckHome || currentKey is LibrarySync
+
+  Scaffold(
+    bottomBar = {
+      if (showBottomBar) {
+        NavigationBar {
+          NavigationBarItem(
+            selected = currentKey is CheckHome,
+            onClick = {
+              if (currentKey !is CheckHome) {
+                backStack.clear()
+                backStack.add(CheckHome)
+              }
+            },
+            icon = { Icon(Icons.Filled.Search, contentDescription = "Check") },
+            label = { Text("Check") },
+          )
+          NavigationBarItem(
+            selected = currentKey is LibrarySync,
+            onClick = {
+              if (currentKey !is LibrarySync) {
+                backStack.clear()
+                backStack.add(LibrarySync)
+              }
+            },
+            icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Library & Sync") },
+            label = { Text("Library & Sync") },
+          )
+        }
+      }
+    }
+  ) { innerPadding ->
+    val context = LocalContext.current
+    val application = context.applicationContext as Application
+
+    NavDisplay(
+      modifier = Modifier.padding(innerPadding),
+      backStack = backStack,
+      onBack = {
+        if (backStack.size > 1) {
+          backStack.removeLastOrNull()
+        }
+      },
+      entryProvider =
+        entryProvider {
+          entry<CheckHome> {
+            CheckScreen(
+              viewModel = checkViewModel,
+              onOpenBundle = { id -> backStack.add(BundleDetail(id)) },
+              onGoToLibrary = {
+                backStack.clear()
+                backStack.add(LibrarySync)
+              },
+            )
+          }
+          entry<LibrarySync> {
+            LibraryScreen(
+              viewModel = libraryViewModel,
+              onOpenHumbleLogin = { backStack.add(HumbleLogin(autoSync = false)) },
+              onQuickSyncHumble = { backStack.add(HumbleLogin(autoSync = true)) },
+            )
+          }
+          entry<HumbleLogin> { key ->
+            HumbleLoginScreen(
+              autoSync = key.autoSync,
+              onBack = { backStack.removeLastOrNull() },
+              onSynced = { summary ->
+                libraryViewModel.onHumbleWebViewSynced(summary)
+                backStack.removeLastOrNull()
+              },
+            )
+          }
+          entry<BundleDetail> { key ->
+            val detailVm: BundleDetailViewModel =
+              viewModel(
+                key = "bundle_${key.bundleId}",
+                factory = BundleDetailViewModel.Factory(application, key.bundleId),
+              )
+            BundleDetailScreen(
+              viewModel = detailVm,
+              onBack = { backStack.removeLastOrNull() },
+            )
+          }
+        },
+    )
+  }
+}

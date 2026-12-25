@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft drop shadow cast toward bottom-right -->
+    <path android:pathData="M37,78 L69,78 L98,107 L108,107 L108,69 L68,30.5 L64,34 L35,75 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="46"
+                android:startY="46"
+                android:endX="92"
+                android:endY="92"
+                android:type="linear">
+                <item android:color="#38000000" android:offset="0.0" />
+                <item android:color="#00000000" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Stacked back pages edge (hints at a bundle of books) -->
+    <path
+        android:fillColor="#E9D6D2"
+        android:pathData="M36,72 L66,72 L66,75.5 C66,77.4 64.4,79 62.5,79 L39.5,79 C37.6,79 36,77.4 36,75.5 Z" />
+
+    <!-- Main hardcover book body -->
+    <path
+        android:fillColor="#FFF9F6"
+        android:pathData="M37.5,29 L64.5,29 C67,29 69,31 69,33.5 L69,70.5 C69,73 67,75 64.5,75 L37.5,75 C35,75 33,73 33,70.5 L33,33.5 C33,31 35,29 37.5,29 Z" />
+
+    <!-- Book spine stripe -->
+    <path
+        android:fillColor="#E8C6C1"
+        android:pathData="M37.5,29 L41,29 L41,75 L37.5,75 C35,75 33,73 33,70.5 L33,33.5 C33,31 35,29 37.5,29 Z" />
+
+    <!-- Spine highlight crease -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41.2,29 L41.2,75"
+        android:strokeWidth="0.9"
+        android:strokeColor="#D5AAA4" />
+
+    <!-- Warm amber bookmark ribbon -->
+    <path
+        android:fillColor="#F4A236"
+        android:pathData="M56.5,29 L63.5,29 L63.5,43.5 L60,40.4 L56.5,43.5 Z" />
+
+    <!-- Subtle cover title bars -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45.5,49 L62,49"
+        android:strokeWidth="2.8"
+        android:strokeColor="#D8B6B1"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45.5,55.5 L55.5,55.5"
+        android:strokeWidth="2.8"
+        android:strokeColor="#E6CCC8"
+        android:strokeLineCap="round" />
+
+    <!-- Outer halo ring around verification badge -->
+    <path
+        android:fillColor="#FFF9F6"
+        android:pathData="M66.5,53.5 A13,13 0 1,1 66.49,53.5 Z" />
+
+    <!-- Emerald verification badge circle -->
+    <path
+        android:fillColor="#2E8B57"
+        android:pathData="M66.5,55.7 A10.8,10.8 0 1,1 66.49,55.7 Z" />
+
+    <!-- Bold white checkmark -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M61.4,66.7 L64.9,70.2 L71.9,62.9"
+        android:strokeWidth="3.0"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

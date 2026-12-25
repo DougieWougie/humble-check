@@ -115,6 +115,49 @@ The one match — *Bare-Metal Embedded C Programming* — was flagged against an
 unrelated book, *Bare Metal C: Embedded Programming for the Real World*, purely on
 shared words: `[titles differ -- check the edition]`.
 
+## Android App (`android/`)
+
+A native **Kotlin + Jetpack Compose** Android port (`me.dougals.humblecheck`) lives
+under `android/` alongside the Python Claude Code skill:
+
+- **`:core`** — pure Kotlin JVM module implementing the same title normalisation,
+  Next.js RSC flight + legacy webpack HTML parser, and three-bucket matcher
+  (`NOT IN LIBRARY`, `OWNED?`, `NEAR`).
+- **`:app`** — offline-first Android app backed by Room with hybrid ownership
+  tracking:
+  - **Calibre snapshot sync**: import `metadata.db`, `calibredb list --for-machine`
+    JSON, or CSV either via Android's file picker (e.g. Syncthing / Nextcloud local
+    sync folder) or directly from a **WebDAV / Nextcloud URL** (with optional
+    App Password stored using Android Keystore AES-GCM and optional daily Wi-Fi
+    background sync).
+  - **Humble Bundle account sync**: sign in via an in-app WebView (or paste a
+    `_simpleauth_sess` session cookie) to import ebooks from your past Humble
+    orders—even bundles not yet downloaded into Calibre. Session cookies are
+    stored encrypted on-device with Android Keystore AES-256-GCM.
+  - **In-app purchase overlay**: mark a checked bundle (or selected titles) as
+    purchased right on your phone so future checks count those titles as owned
+    even before importing them into Calibre, and reconcile duplicates after your
+    next Calibre sync.
+  - **Share Sheet & interactive triage**: share any `humblebundle.com/books/...`
+    link straight into HumbleCheck, tap `OWNED?` / `NEAR` matches to record
+    edition verdicts, and watch the effective **% new** recalculate live.
+
+### Exporting a tiny Calibre catalog for mobile sync
+
+Instead of syncing the full `metadata.db`, you can dump just `(id, title, authors, pubdate)`
+to a compact JSON file (typically 50–200 KB) for Nextcloud/WebDAV or Syncthing:
+
+```sh
+python3 scripts/export-calibre-catalog.py /path/to/calibre-library ~/Nextcloud/calibre-catalog.json
+```
+
+### Building the Android app
+
+```sh
+cd android
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+```
+
 ## Related
 
 Pairs naturally with `calibre-dedupe` if you also want to de-duplicate the library
