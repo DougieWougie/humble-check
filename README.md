@@ -1,11 +1,21 @@
 # humble-check
 
-A [Claude Code](https://claude.com/claude-code) skill that checks a
-[Humble Bundle](https://www.humblebundle.com/books) against a
-[Calibre](https://calibre-ebook.com/) library and reports what share of it you
-don't already own — before you buy.
+![humble-check banner](assets/humble-check-banner.png)
 
-The dedupe rule holds here too, in reverse:
+A toolkit for checking [Humble Bundle](https://www.humblebundle.com/books) ebooks
+against a [Calibre](https://calibre-ebook.com/) library, bulk-downloading purchases
+from the command line, and triaging bundles on Android.
+
+### Components
+
+| Component | Path | What it does |
+|---|---|---|
+| **Claude Code skill & CLI checker** | [`skills/humble-check/`](skills/humble-check/) | Read-only check comparing a Humble Bundle URL (or title list) against `metadata.db` |
+| **Bulk CLI downloader** | [`scripts/humble-download.py`](scripts/humble-download.py) | Parallel downloader grouped by date-prefixed purchase & format, with browser cookie reading and `--missing-from` Calibre filtering |
+| **Calibre catalog exporter** | [`scripts/export-calibre-catalog.py`](scripts/export-calibre-catalog.py) | Exports a compact JSON catalog for mobile sync or `--missing-from` |
+| **Android companion app** | [`android/`](android/) | Offline-first Kotlin + Jetpack Compose app with Calibre & Humble sync and deduplication |
+
+The dedupe rule holds across all of them, in reverse:
 
 > **A shared title is a candidate for ownership, never proof.**
 
@@ -114,6 +124,73 @@ Against a 469-book library and the current Packt embedded-firmware bundle:
 The one match — *Bare-Metal Embedded C Programming* — was flagged against an
 unrelated book, *Bare Metal C: Embedded Programming for the Real World*, purely on
 shared words: `[titles differ -- check the edition]`.
+
+## Bulk Downloading Purchases (`scripts/humble-download.py`)
+
+Download purchased Humble Bundle files in parallel from the command line, grouped by
+date-prefixed purchase folder and format:
+
+```text
+<dest>/
+  2024-06-10_OReilly_Python_Bundle/
+    epub/
+      fluent_python_2e.epub
+    pdf/
+      fluent_python_2e.pdf
+    supplement/
+      code_examples.zip
+```
+
+All downloadable formats are included by default (PDF, EPUB, MOBI, CBZ, supplements,
+audio, etc.). Files stream to `.part` with HTTP `Range` resume support, MD5/SHA1
+verification, atomic rename on completion, transient-error retries, and automatic
+single-order URL refresh if a signed CDN URL expires mid-run.
+
+### Authentication
+
+Cookies are resolved automatically in this order (without printing secret values):
+
+1. `--orders-json <path>` — offline fallback using a saved `/api/v1/orders` response.
+2. `--cookies <cookies.txt>` — Netscape cookie file.
+3. `--cookie-file <path>` — raw `Cookie:` header or `_simpleauth_sess` token file.
+4. `HUMBLE_COOKIE` environment variable.
+5. Local browser profile (`--browser auto|firefox|chrome|chromium|brave|vivaldi|edge`,
+   optional `--browser-profile <path>`), copying cookie SQLite + WAL files to a
+   temporary directory so browsers can stay open. On Linux, Chromium `v10`/`v11`
+   cookies decrypt via `cryptography` / `secretstorage` (with `secret-tool` / `openssl`
+   fallbacks) including Chrome 130+ host-hash prefix stripping.
+
+### Examples
+
+```sh
+# List matching purchases (uses browser cookies automatically)
+python3 scripts/humble-download.py --list
+
+# Preview the grouped download tree without writing files
+python3 scripts/humble-download.py --dry-run --purchase "O'Reilly"
+
+# Bulk-download with 6 parallel workers (all formats)
+python3 scripts/humble-download.py --jobs 6 ~/Books/Humble
+
+# Download only items missing from a Calibre library (or exported catalog JSON)
+# -- skips OWNED? candidates and prints them with edition/library details;
+#    pass --skip-near to also skip NEAR token-overlap matches, or
+#    --include-owned-candidates to download and annotate them.
+python3 scripts/humble-download.py \
+  --missing-from /path/to/calibre-library \
+  --formats epub,pdf* \
+  ~/Books/Humble
+```
+
+Other useful flags: `--gamekey`, `--since YYYY-MM-DD`, `--exclude-formats`,
+`--ebooks-only`, `--verify` (re-hash existing files instead of trusting file size),
+`--retries`, `--timeout`, and `-q/--quiet`.
+
+Run the unit and integration tests with:
+
+```sh
+python3 -m unittest discover -s scripts -p "test_*.py" -v
+```
 
 ## Android App (`android/`)
 
