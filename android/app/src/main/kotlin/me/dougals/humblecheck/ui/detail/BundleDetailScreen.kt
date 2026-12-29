@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -58,6 +60,7 @@ import me.dougals.humblecheck.core.BookSource
 import me.dougals.humblecheck.core.BundleCheckSummary
 import me.dougals.humblecheck.core.ItemVerdict
 import me.dougals.humblecheck.core.MatchBucket
+import me.dougals.humblecheck.core.ReadingStatus
 import me.dougals.humblecheck.data.BundleItemUiModel
 import me.dougals.humblecheck.ui.theme.CandidateAmberContainerLight
 import me.dougals.humblecheck.ui.theme.CandidateAmberLight
@@ -158,6 +161,7 @@ fun BundleDetailScreen(
             item = item,
             isNear = false,
             onSetVerdict = { verdict -> viewModel.setVerdict(item.entityId, verdict) },
+            onTogglePlanToRead = { viewModel.togglePlanToRead(item.matched.item, item.readingStatus) },
           )
         }
       }
@@ -174,6 +178,7 @@ fun BundleDetailScreen(
             item = item,
             isNear = true,
             onSetVerdict = { verdict -> viewModel.setVerdict(item.entityId, verdict) },
+            onTogglePlanToRead = { viewModel.togglePlanToRead(item.matched.item, item.readingStatus) },
           )
         }
       }
@@ -186,7 +191,10 @@ fun BundleDetailScreen(
           )
         }
         items(missingItems, key = { it.entityId }) { item ->
-          MissingItemCard(item = item)
+          MissingItemCard(
+            item = item,
+            onTogglePlanToRead = { viewModel.togglePlanToRead(item.matched.item, item.readingStatus) },
+          )
         }
       }
     }
@@ -311,6 +319,7 @@ private fun CandidateItemCard(
   item: BundleItemUiModel,
   isNear: Boolean,
   onSetVerdict: (ItemVerdict) -> Unit,
+  onTogglePlanToRead: () -> Unit,
 ) {
   val containerColor =
     if (isNear) NearSlateContainerLight else CandidateAmberContainerLight
@@ -365,12 +374,23 @@ private fun CandidateItemCard(
                 BookSource.BUNDLE_PURCHASE -> "Purchased"
                 BookSource.MANUAL -> "Manual"
               }
-            Text(
-              text = "${match.book.title}  [$sourceLabel]",
-              style = MaterialTheme.typography.bodySmall,
-              fontWeight = FontWeight.Medium,
-              color = accentColor,
-            )
+            val matchStatus = item.matchedBookStatuses[match.book.id] ?: ReadingStatus.NONE
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = "${match.book.title}  [$sourceLabel]",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = accentColor,
+                modifier = Modifier.weight(1f, fill = false),
+              )
+              if (matchStatus != ReadingStatus.NONE) {
+                ReadingStatusPill(status = matchStatus)
+              }
+            }
             val details = buildList {
               if (match.book.authors.isNotEmpty()) add(match.book.authors.joinToString(", "))
               if (!match.book.pubDate.isNullOrBlank()) add(match.book.pubDate.orEmpty())
@@ -438,13 +458,54 @@ private fun CandidateItemCard(
               { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
             } else null,
         )
+        if (item.readingStatus == ReadingStatus.READ) {
+          ReadingStatusPill(status = ReadingStatus.READ)
+        } else {
+          val isPlanToRead = item.readingStatus == ReadingStatus.PLAN_TO_READ
+          FilterChip(
+            selected = isPlanToRead,
+            onClick = onTogglePlanToRead,
+            label = { Text("Plan to Read") },
+            leadingIcon = {
+              Icon(
+                imageVector =
+                  if (isPlanToRead) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+          )
+        }
       }
     }
   }
 }
 
 @Composable
-private fun MissingItemCard(item: BundleItemUiModel) {
+private fun ReadingStatusPill(status: ReadingStatus) {
+  val isRead = status == ReadingStatus.READ
+  Surface(
+    color =
+      if (isRead) MaterialTheme.colorScheme.secondaryContainer
+      else MaterialTheme.colorScheme.tertiaryContainer,
+    shape = MaterialTheme.shapes.small,
+  ) {
+    Text(
+      text = if (isRead) "Read" else "Plan to Read",
+      style = MaterialTheme.typography.labelSmall,
+      color =
+        if (isRead) MaterialTheme.colorScheme.onSecondaryContainer
+        else MaterialTheme.colorScheme.onTertiaryContainer,
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+  }
+}
+
+@Composable
+private fun MissingItemCard(
+  item: BundleItemUiModel,
+  onTogglePlanToRead: () -> Unit,
+) {
   Card(
     colors = CardDefaults.cardColors(containerColor = NewGreenContainerLight.copy(alpha = 0.45f)),
     modifier = Modifier.fillMaxWidth(),
@@ -452,6 +513,7 @@ private fun MissingItemCard(item: BundleItemUiModel) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(14.dp),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
@@ -469,6 +531,24 @@ private fun MissingItemCard(item: BundleItemUiModel) {
             color = NewGreenLight.copy(alpha = 0.8f),
           )
         }
+      }
+      if (item.readingStatus == ReadingStatus.READ) {
+        ReadingStatusPill(status = ReadingStatus.READ)
+      } else {
+        val isPlanToRead = item.readingStatus == ReadingStatus.PLAN_TO_READ
+        FilterChip(
+          selected = isPlanToRead,
+          onClick = onTogglePlanToRead,
+          label = { Text("Plan to Read") },
+          leadingIcon = {
+            Icon(
+              imageVector =
+                if (isPlanToRead) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+        )
       }
       if (item.bought) {
         Icon(

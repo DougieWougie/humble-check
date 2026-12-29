@@ -5,7 +5,11 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object CheckHome : NavKey
 
+@Serializable data object ReadingList : NavKey
+
 @Serializable data object LibrarySync : NavKey
+
+@Serializable data object SyncSettingsRoute : NavKey
 
 @Serializable data class HumbleLogin(val autoSync: Boolean = false) : NavKey
 

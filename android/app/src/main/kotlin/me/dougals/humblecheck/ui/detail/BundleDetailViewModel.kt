@@ -12,7 +12,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.dougals.humblecheck.HumbleCheckApp
+import me.dougals.humblecheck.core.BundleItem
 import me.dougals.humblecheck.core.ItemVerdict
+import me.dougals.humblecheck.core.ReadingStatus
 import me.dougals.humblecheck.data.CheckedBundleDetail
 
 class BundleDetailViewModel(
@@ -40,6 +42,15 @@ class BundleDetailViewModel(
   fun setVerdict(itemEntityId: Long, verdict: ItemVerdict) {
     viewModelScope.launch {
       repository.setItemVerdict(itemEntityId, verdict)
+    }
+  }
+
+  fun togglePlanToRead(item: BundleItem, currentStatus: ReadingStatus) {
+    val nextStatus =
+      if (currentStatus == ReadingStatus.PLAN_TO_READ) ReadingStatus.NONE
+      else ReadingStatus.PLAN_TO_READ
+    viewModelScope.launch {
+      repository.setBundleItemReadingStatus(item, nextStatus)
     }
   }
 

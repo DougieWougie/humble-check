@@ -11,6 +11,9 @@ object LibraryDeduplicator {
     val primary: OwnedBook,
     val sources: Set<BookSource>,
     val allBookIds: List<Long>,
+    val editionNumber: Int? = null,
+    val bundleName: String? = null,
+    val formats: List<String> = emptyList(),
   )
 
   data class DedupePlan(
@@ -46,20 +49,34 @@ object LibraryDeduplicator {
     Regex("""\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+edition\b""", RegexOption.IGNORE_CASE)
 
   /**
-   * Extracts an edition number if explicitly present in a book's title, pubDate note, or externalId key.
+   * Extracts an edition number if explicitly present in a title, edition/pubDate note, or externalId key.
    */
-  fun extractEditionNumber(book: OwnedBook): Int? {
-    for (text in listOfNotNull(book.title, book.pubDate)) {
+  fun extractEditionNumber(
+    title: String,
+    editionOrPubDate: String? = null,
+    externalId: String? = null,
+  ): Int? {
+    for (text in listOfNotNull(title, editionOrPubDate)) {
       EDITION_NUM_REGEX.find(text)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
       WORD_EDITION_REGEX.find(text)?.groupValues?.get(1)?.lowercase()?.let { w ->
         WORD_EDITION_MAP[w]?.let { return it }
       }
     }
-    HumbleBundleParser.keyEdition(book.externalId)?.let { ed ->
+    HumbleBundleParser.keyEdition(externalId)?.let { ed ->
       EDITION_NUM_REGEX.find(ed)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
     }
     return null
   }
+
+  /**
+   * Extracts an edition number if explicitly present in a book's title, pubDate note, or externalId key.
+   */
+  fun extractEditionNumber(book: OwnedBook): Int? =
+    extractEditionNumber(
+      title = book.title,
+      editionOrPubDate = book.pubDate,
+      externalId = book.externalId,
+    )
 
   /**
    * Two records are considered the same book+edition if they share a non-empty base title
@@ -109,14 +126,20 @@ object LibraryDeduplicator {
           primary = primary,
           sources = list.mapTo(LinkedHashSet()) { it.source },
           allBookIds = list.map { it.id },
+          editionNumber = list.firstNotNullOfOrNull { extractEditionNumber(it) },
+          bundleName = list.firstNotNullOfOrNull { it.bundleName?.trim()?.takeIf { s -> s.isNotEmpty() } },
+          formats = BookFormats.canonicalSort(list.flatMap { it.formats }),
         )
       }
       .sortedBy { it.primary.title.lowercase() }
   }
 
   /**
-   * Computes which Humble / Purchased rows can be safely deleted because Calibre already owns
-   * the same title without an edition conflict (and Purchased rows superseded by Humble).
+   * Computes which Purchased overlay rows can be safely deleted because Calibre or Humble Account
+   * already owns the same title without an edition conflict.
+   *
+   * HUMBLE_ACCOUNT rows are intentionally preserved so bundle metadata and Humble source badges
+   * remain intact; unifyForDisplay() and BundleMatcher already merge overlaps in memory.
    */
   fun buildDedupePlan(books: List<OwnedBook>): DedupePlan {
     val calibreByBase =
@@ -135,29 +158,17 @@ object LibraryDeduplicator {
     var keptDiffEdition = 0
 
     for (book in books) {
+      if (book.source != BookSource.BUNDLE_PURCHASE) continue
       val base = TitleNormalizer.base(book.title)
       if (base.isEmpty()) continue
 
-      when (book.source) {
-        BookSource.HUMBLE_ACCOUNT -> {
-          val calHits = calibreByBase[base] ?: continue
-          if (calHits.any { editionsCompatible(it, book) }) {
-            toRemove.add(book.id)
-          } else {
-            keptDiffEdition++
-          }
+      val syncedHits = calibreByBase[base].orEmpty() + humbleByBase[base].orEmpty()
+      if (syncedHits.isNotEmpty()) {
+        if (syncedHits.any { editionsCompatible(it, book) }) {
+          toRemove.add(book.id)
+        } else {
+          keptDiffEdition++
         }
-        BookSource.BUNDLE_PURCHASE -> {
-          val syncedHits = calibreByBase[base].orEmpty() + humbleByBase[base].orEmpty()
-          if (syncedHits.isNotEmpty()) {
-            if (syncedHits.any { editionsCompatible(it, book) }) {
-              toRemove.add(book.id)
-            } else {
-              keptDiffEdition++
-            }
-          }
-        }
-        else -> Unit
       }
     }
 

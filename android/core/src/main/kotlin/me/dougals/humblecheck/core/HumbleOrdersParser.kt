@@ -24,7 +24,9 @@ object HumbleOrdersParser {
   private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
   private val NON_EBOOK_PLATFORMS =
-    setOf("audio", "audiobook", "video", "music", "windows", "mac", "linux", "android", "asmjs", "other")
+    setOf("audio", "audiobook", "video", "music", "windows", "mac", "linux", "android", "asmjs")
+  private val EBOOK_FORMAT_REGEX =
+    Regex("""\b(ebook|epub|pdf|mobi|prc|azw3?|cbz|cbr|djvu|kindle|kobo)\b""", RegexOption.IGNORE_CASE)
 
   fun parseGamekeys(rawJson: String): List<String> {
     val arr = json.parseToJsonElement(rawJson).jsonArray
@@ -66,11 +68,24 @@ object HumbleOrdersParser {
             }
           val author =
             obj.stringOrNull("author")?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("\$") }
+          val bundleName =
+            obj.stringOrNull("bundleName")?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("\$") }
+          val formats =
+            when (val fmtEl = obj["formats"]) {
+              is JsonArray ->
+                BookFormats.canonicalSort(
+                  fmtEl.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                )
+              is JsonPrimitive -> BookFormats.extractFromText(fmtEl.contentOrNull)
+              else -> emptyList()
+            }
           ImportedBookRecord(
             externalId = key ?: title,
             title = title,
             authors = if (author != null) listOf(author) else emptyList(),
             pubDate = listOfNotNull(edition, created).joinToString(" · ").ifBlank { null },
+            bundleName = bundleName,
+            formats = formats,
           )
         }
       return HumbleOrderParseResult(
@@ -99,6 +114,8 @@ object HumbleOrdersParser {
 
     for (order in orderObjects) {
       val gamekey = order.stringOrNull("gamekey").orEmpty()
+      val productName =
+        (order["product"] as? JsonObject)?.stringOrNull("human_name")?.trim()?.takeIf { it.isNotEmpty() }
       val createdDate = order.stringOrNull("created")?.trim()?.take(10)?.takeIf { it.isNotEmpty() }
       val subproducts = order["subproducts"] as? JsonArray ?: continue
 
@@ -118,6 +135,7 @@ object HumbleOrdersParser {
 
         val pubInfo =
           listOfNotNull(edition, createdDate).joinToString(" · ").ifBlank { null }
+        val formats = extractSubproductFormats(sub)
 
         books.add(
           ImportedBookRecord(
@@ -125,6 +143,8 @@ object HumbleOrdersParser {
             title = title,
             authors = if (payee != null) listOf(payee) else emptyList(),
             pubDate = pubInfo,
+            bundleName = productName,
+            formats = formats,
           )
         )
       }
@@ -140,13 +160,54 @@ object HumbleOrdersParser {
   fun deduplicateEbooks(records: List<ImportedBookRecord>): List<ImportedBookRecord> {
     val seen = LinkedHashMap<String, ImportedBookRecord>()
     for (rec in records) {
-      val editionPart = rec.pubDate?.substringBefore(" · ")?.takeIf { it.contains("edition") }.orEmpty()
-      val key = "${TitleNormalizer.norm(rec.title)}|$editionPart"
-      if (key.isNotEmpty()) {
-        seen.putIfAbsent(key, rec)
+      val cleanTitle = BookFormats.stripTrailingFormatTag(rec.title)
+      val editionPart =
+        LibraryDeduplicator.extractEditionNumber(cleanTitle, rec.pubDate, rec.externalId)?.toString().orEmpty()
+      val key = "${TitleNormalizer.norm(cleanTitle)}|$editionPart"
+      if (key.isEmpty()) continue
+      val existing = seen[key]
+      if (existing == null) {
+        seen[key] =
+          rec.copy(
+            title = cleanTitle,
+            formats = BookFormats.canonicalSort(rec.formats),
+          )
+      } else {
+        val mergedFormats = BookFormats.canonicalSort(existing.formats + rec.formats)
+        val mergedBundle =
+          existing.bundleName?.takeIf { it.isNotBlank() } ?: rec.bundleName?.takeIf { it.isNotBlank() }
+        val mergedAuthors = existing.authors.ifEmpty { rec.authors }
+        val mergedPubDate = existing.pubDate?.takeIf { it.isNotBlank() } ?: rec.pubDate?.takeIf { it.isNotBlank() }
+        val existingClean = existing.title == BookFormats.stripTrailingFormatTag(existing.title)
+        val mergedTitle = if (existingClean) existing.title else cleanTitle
+        seen[key] =
+          existing.copy(
+            title = mergedTitle,
+            authors = mergedAuthors,
+            pubDate = mergedPubDate,
+            bundleName = mergedBundle,
+            formats = mergedFormats,
+          )
       }
     }
     return seen.values.toList()
+  }
+
+  internal fun extractSubproductFormats(subproduct: JsonObject): List<String> {
+    val downloads = subproduct["downloads"] as? JsonArray ?: return emptyList()
+    val collected = mutableListOf<String>()
+    for (dlEl in downloads) {
+      val dl = dlEl as? JsonObject ?: continue
+      val platform = dl.stringOrNull("platform")?.lowercase(Locale.ROOT).orEmpty()
+      if (platform.isNotEmpty() && platform in NON_EBOOK_PLATFORMS) continue
+      if (platform.isNotEmpty()) collected.add(platform)
+      val structs = dl["download_struct"] as? JsonArray ?: continue
+      for (stEl in structs) {
+        val name = (stEl as? JsonObject)?.stringOrNull("name") ?: continue
+        collected.add(name)
+      }
+    }
+    return BookFormats.canonicalSort(collected)
   }
 
   internal fun isEbookSubproduct(subproduct: JsonObject): Boolean {
@@ -154,18 +215,18 @@ object HumbleOrdersParser {
     for (dlEl in downloads) {
       val dl = dlEl as? JsonObject ?: continue
       val platform = dl.stringOrNull("platform")?.lowercase(Locale.ROOT).orEmpty()
-      if (platform in HumbleBundleParser.EBOOK_PLATFORMS) {
+      if (platform in HumbleBundleParser.EBOOK_PLATFORMS || EBOOK_FORMAT_REGEX.containsMatchIn(platform)) {
         return true
       }
       if (platform.isNotEmpty() && platform in NON_EBOOK_PLATFORMS) {
         continue
       }
-      // Fallback: check download_struct format names when platform is absent/generic
+      // Fallback: check download_struct format names when platform is absent/generic (e.g. "other")
       val structs = dl["download_struct"] as? JsonArray ?: continue
       val hasEbookStruct =
         structs.any { stEl ->
-          val name = (stEl as? JsonObject)?.stringOrNull("name")?.lowercase(Locale.ROOT).orEmpty()
-          name == "epub" || name == "pdf" || name == "mobi" || name == "prc" || name == "cbz" || name == "cbr" || name == "azw3"
+          val name = (stEl as? JsonObject)?.stringOrNull("name").orEmpty()
+          EBOOK_FORMAT_REGEX.containsMatchIn(name)
         }
       if (hasEbookStruct) return true
     }

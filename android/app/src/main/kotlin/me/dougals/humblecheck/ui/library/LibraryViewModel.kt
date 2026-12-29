@@ -14,7 +14,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.dougals.humblecheck.HumbleCheckApp
 import me.dougals.humblecheck.core.BookSource
+import me.dougals.humblecheck.core.BundleGrouper
 import me.dougals.humblecheck.core.LibraryDeduplicator
+import me.dougals.humblecheck.core.ReadingStatus
+import me.dougals.humblecheck.core.ReadingTracker
 import me.dougals.humblecheck.data.HumbleCheckRepository
 import me.dougals.humblecheck.data.sync.CatalogSyncWorker
 import me.dougals.humblecheck.data.sync.SyncSettings
@@ -28,8 +31,16 @@ enum class LibraryFilter {
   MANUAL,
 }
 
+data class LibraryBookItem(
+  val unified: LibraryDeduplicator.UnifiedBook,
+  val readingStatus: ReadingStatus = ReadingStatus.NONE,
+)
+
 data class LibraryUiState(
-  val displayedBooks: List<LibraryDeduplicator.UnifiedBook> = emptyList(),
+  val displayedBooks: List<LibraryBookItem> = emptyList(),
+  val groupedBooks: List<BundleGrouper.BundleGroup> = emptyList(),
+  val groupByBundle: Boolean = false,
+  val expandedBundleKeys: Set<String> = emptySet(),
   val uniqueCount: Int = 0,
   val calibreCount: Int = 0,
   val humbleCount: Int = 0,
@@ -54,6 +65,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
   private data class LocalState(
     val searchQuery: String = "",
     val filter: LibraryFilter = LibraryFilter.ALL,
+    val groupByBundle: Boolean = false,
+    val expandedBundleKeys: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
@@ -62,53 +75,84 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
   private val local = MutableStateFlow(LocalState())
 
   val uiState: StateFlow<LibraryUiState> =
-    combine(repository.ownedBooks, syncPrefs.settings, local) { allBooks, settings, st ->
+    combine(
+        repository.ownedBooks,
+        repository.readingRecords,
+        syncPrefs.settings,
+        local,
+      ) { allBooks, readingRecords, settings, st ->
         val query = st.searchQuery.trim().lowercase()
         val unifiedAll = LibraryDeduplicator.unifyForDisplay(allBooks)
-        val humbleOnly = LibraryDeduplicator.humbleOnlyBooks(allBooks)
+        val unifiedCalibre =
+          LibraryDeduplicator.unifyForDisplay(
+            allBooks.filter { it.source == BookSource.CALIBRE_SNAPSHOT }
+          )
+        val unifiedHumble =
+          LibraryDeduplicator.unifyForDisplay(
+            allBooks.filter { it.source == BookSource.HUMBLE_ACCOUNT }
+          )
+        val unifiedHumbleOnly =
+          LibraryDeduplicator.unifyForDisplay(LibraryDeduplicator.humbleOnlyBooks(allBooks))
+        val unifiedPurchased =
+          LibraryDeduplicator.unifyForDisplay(
+            allBooks.filter { it.source == BookSource.BUNDLE_PURCHASE }
+          )
+        val unifiedManual =
+          LibraryDeduplicator.unifyForDisplay(
+            allBooks.filter { it.source == BookSource.MANUAL }
+          )
         val dedupePlan = LibraryDeduplicator.buildDedupePlan(allBooks)
 
         val baseList: List<LibraryDeduplicator.UnifiedBook> =
           when (st.filter) {
             LibraryFilter.ALL -> unifiedAll
-            LibraryFilter.CALIBRE ->
-              allBooks
-                .filter { it.source == BookSource.CALIBRE_SNAPSHOT }
-                .map { LibraryDeduplicator.UnifiedBook(it, setOf(it.source), listOf(it.id)) }
-            LibraryFilter.HUMBLE ->
-              allBooks
-                .filter { it.source == BookSource.HUMBLE_ACCOUNT }
-                .map { LibraryDeduplicator.UnifiedBook(it, setOf(it.source), listOf(it.id)) }
-            LibraryFilter.HUMBLE_ONLY ->
-              humbleOnly.map { LibraryDeduplicator.UnifiedBook(it, setOf(it.source), listOf(it.id)) }
-            LibraryFilter.PURCHASED ->
-              allBooks
-                .filter { it.source == BookSource.BUNDLE_PURCHASE }
-                .map { LibraryDeduplicator.UnifiedBook(it, setOf(it.source), listOf(it.id)) }
-            LibraryFilter.MANUAL ->
-              allBooks
-                .filter { it.source == BookSource.MANUAL }
-                .map { LibraryDeduplicator.UnifiedBook(it, setOf(it.source), listOf(it.id)) }
+            LibraryFilter.CALIBRE -> unifiedCalibre
+            LibraryFilter.HUMBLE -> unifiedHumble
+            LibraryFilter.HUMBLE_ONLY -> unifiedHumbleOnly
+            LibraryFilter.PURCHASED -> unifiedPurchased
+            LibraryFilter.MANUAL -> unifiedManual
           }
 
         val filtered =
-          if (query.isEmpty()) {
-            baseList
-          } else {
-            baseList.filter { item ->
-              item.primary.title.lowercase().contains(query) ||
-                item.primary.authors.any { it.lowercase().contains(query) }
+          (if (query.isEmpty()) {
+              baseList
+            } else {
+              baseList.filter { item ->
+                item.primary.title.lowercase().contains(query) ||
+                  item.primary.authors.any { it.lowercase().contains(query) } ||
+                  item.bundleName?.lowercase()?.contains(query) == true ||
+                  item.formats.any { it.lowercase().contains(query) }
+              }
+            })
+            .map { unified ->
+              LibraryBookItem(
+                unified = unified,
+                readingStatus =
+                  ReadingTracker.resolveForOwnedBook(unified, readingRecords)?.status
+                    ?: ReadingStatus.NONE,
+              )
             }
+
+        val grouped =
+          if (st.groupByBundle) {
+            BundleGrouper.group(
+              filtered.map { BundleGrouper.BookWithStatus(it.unified, it.readingStatus) }
+            )
+          } else {
+            emptyList()
           }
 
         LibraryUiState(
           displayedBooks = filtered,
+          groupedBooks = grouped,
+          groupByBundle = st.groupByBundle,
+          expandedBundleKeys = st.expandedBundleKeys,
           uniqueCount = unifiedAll.size,
-          calibreCount = allBooks.count { it.source == BookSource.CALIBRE_SNAPSHOT },
-          humbleCount = allBooks.count { it.source == BookSource.HUMBLE_ACCOUNT },
-          humbleOnlyCount = humbleOnly.size,
-          purchasedCount = allBooks.count { it.source == BookSource.BUNDLE_PURCHASE },
-          manualCount = allBooks.count { it.source == BookSource.MANUAL },
+          calibreCount = unifiedCalibre.size,
+          humbleCount = unifiedHumble.size,
+          humbleOnlyCount = unifiedHumbleOnly.size,
+          purchasedCount = unifiedPurchased.size,
+          manualCount = unifiedManual.size,
           searchQuery = st.searchQuery,
           filter = st.filter,
           syncSettings = settings,
@@ -131,6 +175,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
   fun onFilterChanged(filter: LibraryFilter) {
     local.update { it.copy(filter = filter) }
+  }
+
+  fun setGroupByBundle(enabled: Boolean) {
+    local.update { it.copy(groupByBundle = enabled) }
+  }
+
+  fun toggleBundleExpanded(groupKey: String) {
+    local.update { st ->
+      val next =
+        if (groupKey in st.expandedBundleKeys) st.expandedBundleKeys - groupKey
+        else st.expandedBundleKeys + groupKey
+      st.copy(expandedBundleKeys = next)
+    }
   }
 
   fun clearMessages() {
@@ -237,6 +294,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun setReadingStatus(unified: LibraryDeduplicator.UnifiedBook, status: ReadingStatus) {
+    viewModelScope.launch {
+      repository.setOwnedBookReadingStatus(unified, status)
+    }
+  }
+
   fun deduplicateSources() {
     viewModelScope.launch {
       val plan = repository.deduplicateSources()
@@ -249,7 +312,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
       local.update {
         it.copy(
-          statusMessage = "Removed $removed duplicate Humble/Purchased entries already in Calibre.$keptMsg",
+          statusMessage = "Removed $removed redundant Purchased entry(s) already synced in Calibre/Humble.$keptMsg",
           errorMessage = null,
         )
       }

@@ -18,6 +18,8 @@ data class OwnedBook(
   val pubDate: String? = null,
   val source: BookSource = BookSource.CALIBRE_SNAPSHOT,
   val externalId: String? = null,
+  val bundleName: String? = null,
+  val formats: List<String> = emptyList(),
 )
 
 @Serializable
@@ -50,6 +52,24 @@ enum class ItemVerdict {
   NEWER_EDITION,
   DISTINCT,
 }
+
+@Serializable
+enum class ReadingStatus {
+  NONE,
+  PLAN_TO_READ,
+  READ,
+}
+
+@Serializable
+data class ReadingRecord(
+  val bookKey: String,
+  val baseTitle: String,
+  val title: String,
+  val authors: List<String> = emptyList(),
+  val editionNumber: Int? = null,
+  val status: ReadingStatus,
+  val updatedAt: Long = 0L,
+)
 
 data class MatchedBookInfo(
   val book: OwnedBook,

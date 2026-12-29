@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import java.io.InputStream
+import me.dougals.humblecheck.core.BookFormats
 import me.dougals.humblecheck.core.CatalogParser
 import me.dougals.humblecheck.core.ImportedBookRecord
 
@@ -79,6 +80,19 @@ object CalibreCatalogLoader {
           }
         }
 
+      val formatsByBook = HashMap<Long, MutableList<String>>()
+      runCatching {
+        db.rawQuery("SELECT book, format FROM data ORDER BY format", null).use { cursor ->
+          while (cursor.moveToNext()) {
+            val bookId = cursor.getLong(0)
+            val format = cursor.getString(1)?.trim().orEmpty()
+            if (format.isNotEmpty()) {
+              formatsByBook.getOrPut(bookId) { mutableListOf() }.add(format)
+            }
+          }
+        }
+      }
+
       val records = mutableListOf<ImportedBookRecord>()
       db.rawQuery("SELECT id, title, pubdate FROM books ORDER BY id", null).use { cursor ->
         while (cursor.moveToNext()) {
@@ -92,6 +106,7 @@ object CalibreCatalogLoader {
               title = title,
               authors = authorsByBook[id].orEmpty(),
               pubDate = pubDate,
+              formats = BookFormats.canonicalSort(formatsByBook[id].orEmpty()),
             )
           )
         }

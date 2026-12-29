@@ -121,8 +121,38 @@ private val SYNC_LIBRARY_JS =
   """
   (async function() {
     const EBOOK_PLATS = new Set(["ebook","epub","pdf","mobi","prc","azw","azw3","cbz","cbr","djvu","kobo","kindle"]);
-    const NON_EBOOK_PLATS = new Set(["audio","audiobook","video","music","windows","mac","linux","android","asmjs","ios","steam","epic","gog","origin","uplay","battlenet","unitywasm","comedy","image","other"]);
+    const NON_EBOOK_PLATS = new Set(["audio","audiobook","video","music","windows","mac","linux","android","asmjs","ios","steam","epic","gog","origin","uplay","battlenet","unitywasm","comedy","image"]);
     const NON_EBOOK_KEY_SUFFIX = /_(android|soundtrack|audio|mp3|flac|wav|windows|win|mac|osx|linux|video|software|steam|ost|apk|game)$/i;
+    const EBOOK_FORMAT_RE = /\b(ebook|epub|pdf|mobi|prc|azw3?|cbz|cbr|djvu|kindle|kobo)\b/i;
+    const SPECIFIC_FORMAT_RE = /\b(epub|pdf|mobi|azw3|azw|prc|cbz|cbr|djvu)\b/gi;
+    const EBOOK_EXT_RE = /\.(epub|pdf|mobi|prc|azw3?|cbz|cbr|djvu)(\b|\?|#|${'$'})/i;
+    const FORMAT_ORDER = ["EPUB","PDF","MOBI","AZW3","AZW","PRC","CBZ","CBR","DJVU"];
+
+    function addFormatsFromText(text, formatSet) {
+      if (!text) return;
+      const s = String(text);
+      const extMatch = s.match(new RegExp(EBOOK_EXT_RE.source, "gi"));
+      if (extMatch) {
+        for (const m of extMatch) {
+          const clean = m.replace(/^\./, "").replace(/[^a-z0-9].*$/i, "").toUpperCase();
+          if (FORMAT_ORDER.includes(clean)) formatSet.add(clean);
+        }
+      }
+      const tokMatches = s.match(SPECIFIC_FORMAT_RE);
+      if (tokMatches) {
+        for (const m of tokMatches) {
+          formatSet.add(m.toUpperCase());
+        }
+      }
+    }
+
+    function sortFormats(formatSet) {
+      return Array.from(formatSet).sort((a, b) => {
+        const ia = FORMAT_ORDER.indexOf(a);
+        const ib = FORMAT_ORDER.indexOf(b);
+        return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+      });
+    }
 
     function cleanRscValue(v) {
       if (typeof v !== "string") return null;
@@ -205,44 +235,114 @@ private val SYNC_LIBRARY_JS =
       return out;
     }
 
+    function collectItemPlatforms(obj) {
+      const plats = new Set();
+      if (Array.isArray(obj.platforms)) {
+        for (const p of obj.platforms) {
+          const sp = String(p || "").toLowerCase().trim();
+          if (sp) plats.add(sp);
+        }
+      }
+      for (const dl of flattenDownloads(obj)) {
+        const dp = String(dl.platform || dl.platformName || dl.operatingSystem || "").toLowerCase().trim();
+        if (dp) plats.add(dp);
+      }
+      return Array.from(plats);
+    }
+
     function findEbookDownloadInfo(obj) {
       if (!obj || typeof obj !== "object") return null;
       const dls = flattenDownloads(obj);
+      const bundleLabel = (cleanRscValue(obj.subTitle) || cleanRscValue(obj.collection) || "").toLowerCase();
+      let matched = false;
+      let firstKey = null;
+      let firstDate = null;
+      const formatSet = new Set();
+
       for (const dl of dls) {
-        const dp = String(dl.platform || dl.platformName || dl.operatingSystem || "").toLowerCase();
+        const dp = String(dl.platform || dl.platformName || dl.operatingSystem || "").toLowerCase().trim();
         const dlKey = cleanRscValue(dl.key) || cleanRscValue(dl.downloadIdentifier);
         const dlDate = cleanRscValue(dl.createdAt) || cleanRscValue(dl.updatedAt);
         if (dlKey && NON_EBOOK_KEY_SUFFIX.test(dlKey)) continue;
-        if (EBOOK_PLATS.has(dp)) {
-          return { key: dlKey, date: dlDate };
-        }
         if (dp && NON_EBOOK_PLATS.has(dp)) continue;
+
+        let dlMatched = false;
+        if (EBOOK_PLATS.has(dp) || EBOOK_FORMAT_RE.test(dp)) {
+          dlMatched = true;
+          addFormatsFromText(dp, formatSet);
+        }
 
         const structs = dl.downloadStruct || dl.download_struct || dl.files || dl.formats || [];
         if (Array.isArray(structs)) {
           for (const s of structs) {
-            const nm = String((s && (s.name || s.format || s.fileType || s.extension)) || "").toLowerCase();
-            if (EBOOK_PLATS.has(nm)) {
-              return { key: dlKey, date: dlDate };
+            if (!s || typeof s !== "object") continue;
+            const nm = String(s.name || s.format || s.fileType || s.extension || "");
+            if (EBOOK_FORMAT_RE.test(nm)) {
+              dlMatched = true;
+              addFormatsFromText(nm, formatSet);
+            }
+            const fileCandidate = String(s.filename || (typeof s.url === "string" ? s.url : (s.url && s.url.web)) || "");
+            if (EBOOK_EXT_RE.test(fileCandidate)) {
+              dlMatched = true;
+              addFormatsFromText(fileCandidate, formatSet);
             }
           }
         }
         // Check signedUrls filenames/extensions if present
         if (dl.signedUrls && typeof dl.signedUrls === "object") {
           for (const u of Object.values(dl.signedUrls)) {
-            const su = String(u || "").toLowerCase();
-            if (su.includes(".epub") || su.includes(".pdf") || su.includes(".mobi") || su.includes(".cbz") || su.includes(".azw")) {
-              return { key: dlKey, date: dlDate };
+            const su = String(u || "");
+            if (EBOOK_EXT_RE.test(su)) {
+              dlMatched = true;
+              addFormatsFromText(su, formatSet);
             }
           }
         }
-        // Fallback when list view omits downloadStruct: accept DRM-free items explicitly from a Book/Ebook/Comic bundle
-        const bundleLabel = (cleanRscValue(obj.subTitle) || cleanRscValue(obj.collection) || "").toLowerCase();
-        if (!dp && (bundleLabel.includes("book bundle") || bundleLabel.includes("ebook") || bundleLabel.includes("comic"))) {
-          return { key: dlKey, date: dlDate };
+        // Fallback when list view omits downloadStruct: accept generic/other items explicitly from a Book/Ebook/Comic/Manga bundle
+        if (
+          !dlMatched &&
+          (!dp || dp === "other" || dp === "drm-free") &&
+          (bundleLabel.includes("book bundle") || bundleLabel.includes("ebook") || bundleLabel.includes("comic") || bundleLabel.includes("manga"))
+        ) {
+          dlMatched = true;
+        }
+        if (dlMatched) {
+          matched = true;
+          if (!firstKey && dlKey) firstKey = dlKey;
+          if (!firstDate && dlDate) firstDate = dlDate;
         }
       }
-      return null;
+      // Fallback / enrichment: check top-level obj.platforms array
+      if (Array.isArray(obj.platforms)) {
+        for (const p of obj.platforms) {
+          const sp = String(p || "");
+          if (EBOOK_FORMAT_RE.test(sp)) {
+            matched = true;
+            addFormatsFromText(sp, formatSet);
+          }
+        }
+      }
+      if (!matched) return null;
+      return {
+        key: firstKey || cleanRscValue(obj.contentId) || cleanRscValue(obj.id),
+        date: firstDate || cleanRscValue(obj.releaseDate) || cleanRscValue(obj.created),
+        formats: sortFormats(formatSet),
+      };
+    }
+
+    function recordSkipped(stats, title, item) {
+      stats.skipped++;
+      const plats = item ? collectItemPlatforms(item) : [];
+      for (const p of plats) {
+        stats.skippedPlatforms[p] = (stats.skippedPlatforms[p] || 0) + 1;
+      }
+      if (stats.sampleSkipped.length < 5) {
+        stats.sampleSkipped.push({
+          title: title || null,
+          platforms: plats,
+          bundleName: item ? (cleanRscValue(item.subTitle) || cleanRscValue(item.collection) || null) : null
+        });
+      }
     }
 
     function extractFromLibraryResponse(parsedRoots, out, seen, stats) {
@@ -268,7 +368,7 @@ private val SYNC_LIBRARY_JS =
             if (!item || typeof item !== "object") continue;
             const title = cleanRscValue(item.title) || cleanRscValue(item.human_name);
             if (!title || title.toLowerCase() === "no content") {
-              stats.skipped++;
+              recordSkipped(stats, title, item);
               continue;
             }
             // Strictly require ebook download evidence -- skip games, mobile APKs, soundtracks, software
@@ -276,18 +376,23 @@ private val SYNC_LIBRARY_JS =
             if (ebookInfo) {
               const key = ebookInfo.key || cleanRscValue(item.contentId) || cleanRscValue(item.id) || title;
               if (key === "less_than_initial" || NON_EBOOK_KEY_SUFFIX.test(key)) {
-                stats.skipped++;
+                recordSkipped(stats, title, item);
                 continue;
               }
               const dedupe = title.toLowerCase() + "|" + key;
-              if (!seen.has(dedupe)) {
-                seen.add(dedupe);
-                const author = cleanRscValue(item.subTitle) || cleanRscValue(item.collection) || null;
+              const existingIdx = seen.get(dedupe);
+              if (existingIdx === undefined) {
+                seen.set(dedupe, out.length);
+                const bundleName = cleanRscValue(item.subTitle) || cleanRscValue(item.collection) || null;
+                const author = cleanRscValue(item.developer) || cleanRscValue(item.publisher) || (item.payee && cleanRscValue(item.payee.human_name)) || null;
                 const pubDate = ebookInfo.date || cleanRscValue(item.releaseDate) || cleanRscValue(item.created) || null;
-                out.push({ title, machineName: key, author, pubDate });
+                out.push({ title, machineName: key, author, pubDate, bundleName, formats: ebookInfo.formats || [] });
+              } else if (ebookInfo.formats && ebookInfo.formats.length > 0) {
+                const merged = new Set([...(out[existingIdx].formats || []), ...ebookInfo.formats]);
+                out[existingIdx].formats = sortFormats(merged);
               }
             } else {
-              stats.skipped++;
+              recordSkipped(stats, title, item);
             }
           }
           continue;
@@ -298,24 +403,58 @@ private val SYNC_LIBRARY_JS =
       }
     }
 
-    async function callLibraryAction(action, pageNum, platformFilter) {
-      const fd = new FormData();
-      let prefix = "";
+    function getActionLimit(action) {
       let limitVal = 50;
+      if (!action) return limitVal;
       for (const [k, v] of action.entries) {
-        if (k.endsWith("page")) prefix = k.slice(0, k.length - 4);
         if (k.endsWith("limit")) {
           const parsed = parseInt(v, 10);
           if (!isNaN(parsed) && parsed > 0) limitVal = parsed;
         }
       }
+      return limitVal;
+    }
+
+    function computeTotalPages(pagination, limitVal) {
+      const explicit = parseInt(pagination.totalPages || "", 10);
+      if (!isNaN(explicit) && explicit > 0) return explicit;
+      const totalDocs = parseInt(pagination.totalDocs || pagination.totalCount || "", 10);
+      if (!isNaN(totalDocs) && totalDocs > 0 && limitVal > 0) {
+        return Math.ceil(totalDocs / limitVal);
+      }
+      return null;
+    }
+
+    async function callLibraryAction(action, pageNum, platformFilter) {
+      const fd = new FormData();
+      let prefix = "";
+      let limitVal = 50;
+      let origPage = null;
+      let origCursor = null;
       for (const [k, v] of action.entries) {
-        // Strip existing platform[] filters if we are supplying our own
-        if (platformFilter && k === prefix + "platform[]") continue;
+        if (k.endsWith("page")) {
+          prefix = k.slice(0, k.length - 4);
+          const p = parseInt(v, 10);
+          if (!isNaN(p)) origPage = p;
+        }
+        if (k.endsWith("limit")) {
+          const parsed = parseInt(v, 10);
+          if (!isNaN(parsed) && parsed > 0) limitVal = parsed;
+        }
+        if (k.endsWith("cursor")) {
+          const c = parseInt(v, 10);
+          if (!isNaN(c)) origCursor = c;
+        }
+      }
+      const oneIndexedCursor = origCursor !== null && origPage !== null && origPage > 0 && origCursor === limitVal * origPage;
+      for (const [k, v] of action.entries) {
+        // Always strip existing platform[] filters so unfiltered calls truly fetch all platforms
+        if (k === prefix + "platform[]") continue;
         if (k === prefix + "page") {
           fd.append(k, String(pageNum));
         } else if (k === prefix + "cursor") {
-          fd.append(k, String(limitVal * pageNum));
+          const nextCursor = oneIndexedCursor ? (limitVal * pageNum) : (limitVal * (pageNum - 1));
+          fd.append(k, String(nextCursor));
         } else if (k === prefix + "requestId") {
           fd.append(k, String(2000 + pageNum));
         } else {
@@ -353,63 +492,93 @@ private val SYNC_LIBRARY_JS =
       }
 
       const books = [];
-      const seen = new Set();
-      const stats = { skipped: 0, matchedByMeta: 0, forcedByFilter: 0, pagination: {}, sampleSkipped: null };
+      const seen = new Map();
+      const stats = { skipped: 0, skippedPlatforms: {}, pagination: {}, sampleSkipped: [] };
       const action = window.__hcLibraryAction;
+      const limitVal = getActionLimit(action);
+      let mode = "captured_only";
+      let scannedPages = 1;
 
-      // Primary path: Query Humble's own Server Action filtered to platform[]=ebook across all pages
-      if (action) {
-        HumbleBridge.onProgress("Querying Humble ebooks (page 1)...");
-        const firstPage = await callLibraryAction(action, 1, "ebook").catch(() => null);
-        if (firstPage) {
+      // 1. Extract captured unfiltered /home/library payloads first to read pagination metadata
+      if (Array.isArray(window.__hcCapturedPayloads)) {
+        for (const cap of window.__hcCapturedPayloads) {
+          if (cap.url && cap.url.includes("/home/library")) {
+            const roots = cap.ct && cap.ct.includes("json") ? [JSON.parse(cap.body)] : parseRscPayload(cap.body);
+            extractFromLibraryResponse(roots, books, seen, stats);
+          }
+        }
+      }
+      const unfilteredTotalPages = computeTotalPages(stats.pagination, limitVal);
+
+      if (action && (unfilteredTotalPages === null || unfilteredTotalPages <= 40)) {
+        // 2a. Exhaustive unfiltered scan so no format (ebook/epub/pdf/mobi/prc/cbz/cbr/other) is missed
+        mode = "unfiltered_scan";
+        let page = 1;
+        let maxPages = unfilteredTotalPages || 1;
+        let sawKnownTotal = unfilteredTotalPages !== null;
+        while (page <= Math.min(maxPages, 100)) {
+          HumbleBridge.onProgress(
+            "Scanning library page " + page + (sawKnownTotal ? " / " + maxPages : "") + " (" + books.length + " ebooks found)..."
+          );
+          stats.pagination = {};
+          const pageRoots = await callLibraryAction(action, page, null).catch(() => null);
+          if (!pageRoots) break;
+          extractFromLibraryResponse(pageRoots, books, seen, stats);
+          const discoveredTotal = computeTotalPages(stats.pagination, limitVal);
+          if (discoveredTotal !== null && discoveredTotal > maxPages) {
+            maxPages = discoveredTotal;
+            sawKnownTotal = true;
+          }
+          if (stats.pagination.hasNextPage === true && page >= maxPages && page < 100) {
+            maxPages = page + 1;
+          }
+          page++;
+        }
+        scannedPages = Math.max(page - 1, 1);
+      } else if (action) {
+        // 2b. Large library (>40 pages): iterate through all ebook platform filters
+        mode = "platform_filters";
+        const filters = ["ebook", "epub", "pdf", "mobi", "cbz", "cbr"];
+        let totalFetchedPages = 0;
+        for (const pf of filters) {
+          stats.pagination = {};
+          const beforeCount = books.length;
+          HumbleBridge.onProgress("Querying Humble " + pf + " items (page 1)...");
+          const firstPage = await callLibraryAction(action, 1, pf).catch(() => null);
+          if (!firstPage) continue;
+          totalFetchedPages++;
           extractFromLibraryResponse(firstPage, books, seen, stats);
-          const ebookPages = parseInt(stats.pagination.totalPages || "1", 10) || 1;
-          const maxPages = Math.min(ebookPages, 100);
-          for (let p = 2; p <= maxPages; p++) {
-            HumbleBridge.onProgress("Syncing Humble ebooks page " + p + " / " + maxPages + " (" + books.length + " ebooks found)...");
-            const nextPage = await callLibraryAction(action, p, "ebook").catch(() => null);
-            if (nextPage) {
+          const filterTotalPages = computeTotalPages(stats.pagination, limitVal) || 1;
+          const yielded = books.length > beforeCount;
+          const narrowed = filterTotalPages < unfilteredTotalPages;
+          if (yielded && narrowed && filterTotalPages > 1) {
+            const capPages = Math.min(filterTotalPages, 100);
+            for (let p = 2; p <= capPages; p++) {
+              HumbleBridge.onProgress(
+                "Syncing " + pf + " page " + p + " / " + capPages + " (" + books.length + " ebooks found)..."
+              );
+              const nextPage = await callLibraryAction(action, p, pf).catch(() => null);
+              if (!nextPage) break;
+              totalFetchedPages++;
               extractFromLibraryResponse(nextPage, books, seen, stats);
             }
           }
         }
-      }
-
-      // Fallback path: Scan all unfiltered pages with resolved RSC references if platform[]=ebook returned 0
-      if (books.length === 0) {
-        stats.pagination = {};
-        if (Array.isArray(window.__hcCapturedPayloads)) {
-          for (const cap of window.__hcCapturedPayloads) {
-            if (cap.url && cap.url.includes("/home/library")) {
-              const roots = cap.ct && cap.ct.includes("json") ? [JSON.parse(cap.body)] : parseRscPayload(cap.body);
-              extractFromLibraryResponse(roots, books, seen, stats);
-            }
-          }
-        }
-        const totalPages = parseInt(stats.pagination.totalPages || "1", 10) || 1;
-        if (action && totalPages > 1) {
-          const maxPages = Math.min(totalPages, 100);
-          for (let p = 2; p <= maxPages; p++) {
-            HumbleBridge.onProgress("Scanning page " + p + " / " + maxPages + " (" + books.length + " ebooks found)...");
-            const pageRoots = await callLibraryAction(action, p, null).catch(() => null);
-            if (pageRoots) {
-              extractFromLibraryResponse(pageRoots, books, seen, stats);
-            }
-          }
-        }
+        scannedPages = Math.max(totalFetchedPages, 1);
       }
 
       HumbleBridge.onLog(JSON.stringify({
+        mode,
+        unfilteredTotalPages,
+        scannedPages,
         booksFound: books.length,
-        matchedByMeta: stats.matchedByMeta,
-        forcedByFilter: stats.forcedByFilter,
         skipped: stats.skipped,
-        pagination: stats.pagination,
+        skippedPlatforms: stats.skippedPlatforms,
+        sampleSkipped: stats.sampleSkipped,
         hasAction: !!action
       }));
 
       if (books.length > 0) {
-        const scannedPages = parseInt(stats.pagination.totalPages || "1", 10) || 1;
         HumbleBridge.onBatch(JSON.stringify({
           extractedBooks: books,
           ordersScanned: scannedPages,
@@ -421,9 +590,11 @@ private val SYNC_LIBRARY_JS =
 
       HumbleBridge.onError(
         "No ebooks found in your Humble library. Debug: " + JSON.stringify({
+          mode,
           hasAction: !!action,
-          pagination: stats.pagination,
+          unfilteredTotalPages,
           skipped: stats.skipped,
+          skippedPlatforms: stats.skippedPlatforms,
           sampleSkipped: stats.sampleSkipped
         })
       );

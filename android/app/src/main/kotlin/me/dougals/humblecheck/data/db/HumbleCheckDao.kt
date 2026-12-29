@@ -111,4 +111,34 @@ interface HumbleCheckDao {
     deleteBundleItems(bundleId)
     insertBundleItems(items.map { it.copy(bundleId = bundleId) })
   }
+
+  // --- Reading Statuses ---
+
+  @Query("SELECT * FROM reading_statuses ORDER BY updatedAt DESC, title COLLATE NOCASE ASC")
+  fun observeAllReadingStatuses(): Flow<List<ReadingStatusEntity>>
+
+  @Query("SELECT * FROM reading_statuses ORDER BY updatedAt DESC, title COLLATE NOCASE ASC")
+  suspend fun getAllReadingStatuses(): List<ReadingStatusEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertReadingStatus(entity: ReadingStatusEntity)
+
+  @Query("DELETE FROM reading_statuses WHERE bookKey = :bookKey")
+  suspend fun deleteReadingStatus(bookKey: String)
+
+  @Query("DELETE FROM reading_statuses WHERE bookKey IN (:bookKeys)")
+  suspend fun deleteReadingStatuses(bookKeys: List<String>)
+
+  @Transaction
+  suspend fun applyReadingStatusUpdate(
+    deleteKeys: List<String>,
+    upsert: ReadingStatusEntity?,
+  ) {
+    if (deleteKeys.isNotEmpty()) {
+      deleteReadingStatuses(deleteKeys)
+    }
+    if (upsert != null) {
+      upsertReadingStatus(upsert)
+    }
+  }
 }

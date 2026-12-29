@@ -263,21 +263,86 @@ class CoreLogicTest {
         OwnedBook(3, "Python for Data Analysis, 2nd Edition", listOf("Wes McKinney"), "2017-10-01", BookSource.CALIBRE_SNAPSHOT),
         OwnedBook(4, "Python for Data Analysis, 3rd Edition", listOf("O'Reilly"), "3rd edition", BookSource.HUMBLE_ACCOUNT, externalId = "pythonfordataanalysis3rdedition"),
         OwnedBook(5, "LLMOps", listOf("O'Reilly"), null, BookSource.HUMBLE_ACCOUNT),
+        OwnedBook(6, "Fluent Python", listOf("Luciano Ramalho"), "2nd edition", BookSource.BUNDLE_PURCHASE),
+        OwnedBook(7, "Python for Data Analysis, 4th Edition", listOf("Wes McKinney"), "4th edition", BookSource.BUNDLE_PURCHASE),
       )
 
     val plan = LibraryDeduplicator.buildDedupePlan(books)
-    // Book 2 matches Book 1 (both 2nd edition) -> safely deduplicated
-    assertEquals(listOf(2L), plan.duplicateIdsToRemove)
-    // Book 4 (3rd ed) differs from Book 3 (2nd ed) -> kept!
+    // HUMBLE_ACCOUNT rows (2, 4) are preserved so bundle metadata & Humble badges stay intact.
+    // Only superseded BUNDLE_PURCHASE row (6) is removed; different-edition purchase (7) is kept.
+    assertEquals(listOf(6L), plan.duplicateIdsToRemove)
     assertEquals(1, plan.keptDifferentEditionCount)
 
     val unified = LibraryDeduplicator.unifyForDisplay(books)
-    // 5 raw records collapse into 4 unique entries (Fluent Python merged with Calibre + Humble sources)
-    assertEquals(4, unified.size)
+    // Calibre + Humble + Purchase for Fluent Python 2nd ed collapse into one unified row
+    assertEquals(5, unified.size)
     val fluent = unified.first { it.primary.id == 1L }
-    assertEquals(setOf(BookSource.CALIBRE_SNAPSHOT, BookSource.HUMBLE_ACCOUNT), fluent.sources)
+    assertEquals(setOf(BookSource.CALIBRE_SNAPSHOT, BookSource.HUMBLE_ACCOUNT, BookSource.BUNDLE_PURCHASE), fluent.sources)
 
     val humbleOnly = LibraryDeduplicator.humbleOnlyBooks(books)
     assertEquals(listOf(5L), humbleOnly.map { it.id })
+  }
+
+  @Test
+  fun humbleOrdersParserRecognisesPdfMobiEpubVariantsAndPreservesTitleEditions() {
+    val ordersJson =
+      """
+      {
+        "gk1": {
+          "gamekey": "gk1",
+          "product": {"human_name": "Mixed Formats Bundle"},
+          "subproducts": [
+            {
+              "human_name": "Mobi Book",
+              "machine_name": "mobibook_bundle",
+              "downloads": [{"platform": "mobi", "download_struct": [{"name": "MOBI"}]}]
+            },
+            {
+              "human_name": "Other PDF HQ Book",
+              "machine_name": "otherpdfhq_bundle",
+              "downloads": [{"platform": "other", "download_struct": [{"name": "PDF (HQ)"}]}]
+            },
+            {
+              "human_name": "Empty Platform Kindle Book",
+              "machine_name": "emptyplat_bundle",
+              "downloads": [{"platform": "", "download_struct": [{"name": "MOBI (Kindle)"}]}]
+            },
+            {
+              "human_name": "EPUB DRM Free Book",
+              "machine_name": "epubdrmfree_bundle",
+              "downloads": [{"platform": "other", "download_struct": [{"name": "EPUB (DRM-Free)"}]}]
+            },
+            {
+              "human_name": "CBZ Hi Res Comic",
+              "machine_name": "cbzhires_bundle",
+              "downloads": [{"platform": "other", "download_struct": [{"name": "CBZ (Hi-Res)"}]}]
+            },
+            {
+              "human_name": "Windows Game With PDF Manual",
+              "machine_name": "wingame_windows",
+              "downloads": [{"platform": "windows", "download_struct": [{"name": "Download"}, {"name": "PDF"}]}]
+            }
+          ]
+        }
+      }
+      """
+        .trimIndent()
+
+    val parsed = HumbleOrdersParser.parseOrdersBatch(ordersJson)
+    assertEquals(5, parsed.ebooks.size)
+    assertEquals(1, parsed.skippedNonEbooks)
+    assertTrue(parsed.ebooks.none { it.title == "Windows Game With PDF Manual" })
+
+    val deduped =
+      HumbleOrdersParser.deduplicateEbooks(
+        listOf(
+          ImportedBookRecord("k1", "Python Guide, 2nd Edition", emptyList(), null, bundleName = null),
+          ImportedBookRecord("k2", "Python Guide, 2nd Edition", emptyList(), null, bundleName = "Python Bundle"),
+          ImportedBookRecord("k3", "Python Guide, 3rd Edition", emptyList(), null, bundleName = "Python Bundle 2"),
+        )
+      )
+    assertEquals(2, deduped.size)
+    assertEquals("Python Bundle", deduped[0].bundleName)
+    assertEquals("Python Bundle 2", deduped[1].bundleName)
   }
 }

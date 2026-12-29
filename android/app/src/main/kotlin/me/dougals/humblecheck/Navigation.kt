@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -27,6 +28,9 @@ import me.dougals.humblecheck.ui.detail.BundleDetailViewModel
 import me.dougals.humblecheck.ui.humble.HumbleLoginScreen
 import me.dougals.humblecheck.ui.library.LibraryScreen
 import me.dougals.humblecheck.ui.library.LibraryViewModel
+import me.dougals.humblecheck.ui.library.SyncSettingsScreen
+import me.dougals.humblecheck.ui.reading.ReadingScreen
+import me.dougals.humblecheck.ui.reading.ReadingViewModel
 
 @Composable
 fun MainNavigation(
@@ -35,6 +39,7 @@ fun MainNavigation(
 ) {
   val backStack = rememberNavBackStack(CheckHome)
   val checkViewModel: CheckViewModel = viewModel()
+  val readingViewModel: ReadingViewModel = viewModel()
   val libraryViewModel: LibraryViewModel = viewModel()
 
   val openBundleId by checkViewModel.openBundleEvent.collectAsState()
@@ -59,7 +64,8 @@ fun MainNavigation(
   }
 
   val currentKey = backStack.lastOrNull()
-  val showBottomBar = currentKey is CheckHome || currentKey is LibrarySync
+  val showBottomBar =
+    currentKey is CheckHome || currentKey is ReadingList || currentKey is LibrarySync
 
   Scaffold(
     bottomBar = {
@@ -77,6 +83,17 @@ fun MainNavigation(
             label = { Text("Check") },
           )
           NavigationBarItem(
+            selected = currentKey is ReadingList,
+            onClick = {
+              if (currentKey !is ReadingList) {
+                backStack.clear()
+                backStack.add(ReadingList)
+              }
+            },
+            icon = { Icon(Icons.Filled.Bookmarks, contentDescription = "Reading") },
+            label = { Text("Reading") },
+          )
+          NavigationBarItem(
             selected = currentKey is LibrarySync,
             onClick = {
               if (currentKey !is LibrarySync) {
@@ -84,8 +101,8 @@ fun MainNavigation(
                 backStack.add(LibrarySync)
               }
             },
-            icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Library & Sync") },
-            label = { Text("Library & Sync") },
+            icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Library") },
+            label = { Text("Library") },
           )
         }
       }
@@ -112,11 +129,28 @@ fun MainNavigation(
                 backStack.clear()
                 backStack.add(LibrarySync)
               },
+              onOpenSettings = { backStack.add(SyncSettingsRoute) },
+            )
+          }
+          entry<ReadingList> {
+            ReadingScreen(
+              viewModel = readingViewModel,
+              onGoToLibrary = {
+                backStack.clear()
+                backStack.add(LibrarySync)
+              },
             )
           }
           entry<LibrarySync> {
             LibraryScreen(
               viewModel = libraryViewModel,
+              onOpenSettings = { backStack.add(SyncSettingsRoute) },
+            )
+          }
+          entry<SyncSettingsRoute> {
+            SyncSettingsScreen(
+              viewModel = libraryViewModel,
+              onBack = { backStack.removeLastOrNull() },
               onOpenHumbleLogin = { backStack.add(HumbleLogin(autoSync = false)) },
               onQuickSyncHumble = { backStack.add(HumbleLogin(autoSync = true)) },
             )

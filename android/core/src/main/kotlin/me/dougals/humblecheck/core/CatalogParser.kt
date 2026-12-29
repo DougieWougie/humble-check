@@ -14,6 +14,8 @@ data class ImportedBookRecord(
   val title: String,
   val authors: List<String>,
   val pubDate: String?,
+  val bundleName: String? = null,
+  val formats: List<String> = emptyList(),
 )
 
 /**
@@ -53,12 +55,14 @@ object CatalogParser {
           ?.trim()
           ?.take(10)
           ?.takeIf { it.isNotEmpty() }
+      val formats = parseFormatsElement(obj["formats"])
 
       ImportedBookRecord(
         externalId = externalId,
         title = title,
         authors = authors,
         pubDate = pubDate,
+        formats = formats,
       )
     }
   }
@@ -77,6 +81,7 @@ object CatalogParser {
       it == "pubdate" || it == "pub_date" || it == "published" || it == "year" || it == "year published"
     }
     val idIdx = headers.indexOfFirst { it == "id" || it == "book id" }
+    val formatsIdx = headers.indexOfFirst { it == "formats" || it == "format" }
 
     return rows.drop(1).mapNotNull { row ->
       val title = row.getOrNull(titleIdx)?.trim().orEmpty()
@@ -86,14 +91,25 @@ object CatalogParser {
       val pubDate =
         pubDateIdx.takeIf { it >= 0 }?.let { row.getOrNull(it) }?.trim()?.take(10)?.takeIf { it.isNotEmpty() }
       val extId = idIdx.takeIf { it >= 0 }?.let { row.getOrNull(it) }?.trim()?.takeIf { it.isNotEmpty() }
+      val formats =
+        formatsIdx.takeIf { it >= 0 }?.let { row.getOrNull(it) }?.let { BookFormats.extractFromText(it) }.orEmpty()
       ImportedBookRecord(
         externalId = extId,
         title = title,
         authors = authors,
         pubDate = pubDate,
+        formats = formats,
       )
     }
   }
+
+  private fun parseFormatsElement(el: JsonElement?): List<String> =
+    when (el) {
+      is JsonArray ->
+        BookFormats.canonicalSort(el.mapNotNull { (it as? JsonPrimitive)?.contentOrNull })
+      is JsonPrimitive -> BookFormats.extractFromText(el.contentOrNull)
+      else -> emptyList()
+    }
 
   private fun parseAuthorsElement(el: JsonElement?): List<String> =
     when (el) {

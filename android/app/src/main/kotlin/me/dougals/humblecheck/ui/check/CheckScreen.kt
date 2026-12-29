@@ -59,6 +59,7 @@ fun CheckScreen(
   viewModel: CheckViewModel,
   onOpenBundle: (Long) -> Unit,
   onGoToLibrary: () -> Unit,
+  onOpenSettings: () -> Unit,
 ) {
   val state by viewModel.uiState.collectAsState()
   val clipboard = LocalClipboardManager.current
@@ -107,8 +108,8 @@ fun CheckScreen(
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
               )
               Spacer(Modifier.height(12.dp))
-              Button(onClick = onGoToLibrary) {
-                Text("Set Up Library & Sync")
+              Button(onClick = onOpenSettings) {
+                Text("Set Up Sync & Settings")
               }
             }
           }

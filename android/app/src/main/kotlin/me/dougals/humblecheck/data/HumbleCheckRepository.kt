@@ -25,11 +25,15 @@ import me.dougals.humblecheck.core.MatchBucket
 import me.dougals.humblecheck.core.MatchedBookInfo
 import me.dougals.humblecheck.core.MatchedBundleItem
 import me.dougals.humblecheck.core.OwnedBook
+import me.dougals.humblecheck.core.ReadingRecord
+import me.dougals.humblecheck.core.ReadingStatus
+import me.dougals.humblecheck.core.ReadingTracker
 import me.dougals.humblecheck.core.TitleNormalizer
 import me.dougals.humblecheck.data.db.BundleItemEntity
 import me.dougals.humblecheck.data.db.CheckedBundleEntity
 import me.dougals.humblecheck.data.db.HumbleCheckDao
 import me.dougals.humblecheck.data.db.OwnedBookEntity
+import me.dougals.humblecheck.data.db.ReadingStatusEntity
 import me.dougals.humblecheck.data.sync.CalibreCatalogLoader
 import me.dougals.humblecheck.data.sync.HumbleHttpClient
 import me.dougals.humblecheck.data.sync.SyncPreferences
@@ -38,6 +42,8 @@ data class BundleItemUiModel(
   val entityId: Long,
   val matched: MatchedBundleItem,
   val bought: Boolean,
+  val readingStatus: ReadingStatus = ReadingStatus.NONE,
+  val matchedBookStatuses: Map<Long, ReadingStatus> = emptyMap(),
 )
 
 data class CheckedBundleDetail(
@@ -62,6 +68,9 @@ class HumbleCheckRepository(
   val ownedBooks: Flow<List<OwnedBook>> =
     dao.observeAllBooks().map { rows -> rows.map { it.toDomain() } }
 
+  val readingRecords: Flow<List<ReadingRecord>> =
+    dao.observeAllReadingStatuses().map { rows -> rows.map { it.toDomain() } }
+
   val checkedBundles: Flow<List<CheckedBundleEntity>> = dao.observeCheckedBundles()
 
   fun observeBundleDetail(bundleId: Long): Flow<CheckedBundleDetail?> =
@@ -69,9 +78,11 @@ class HumbleCheckRepository(
       dao.observeBundle(bundleId),
       dao.observeBundleItems(bundleId),
       dao.observeAllBooks(),
-    ) { bundle, itemEntities, bookEntities ->
+      dao.observeAllReadingStatuses(),
+    ) { bundle, itemEntities, bookEntities, readingEntities ->
       if (bundle == null) return@combine null
       val bookMap = bookEntities.associateBy({ it.id }, { it.toDomain() })
+      val readingRecords = readingEntities.map { it.toDomain() }
       val skipped = decodeSkippedMap(bundle.skippedJson)
 
       val uiItems =
@@ -79,35 +90,57 @@ class HumbleCheckRepository(
           val ids = decodeLongList(entity.matchedBookIdsJson)
           val normItem = TitleNormalizer.norm(entity.title)
           val rawBooks = ids.mapNotNull { id -> bookMap[id] }
-          val dedupedBooks =
-            if (rawBooks.size > 1) LibraryDeduplicator.unifyForDisplay(rawBooks).map { it.primary }
-            else rawBooks
+          val dedupedUnified =
+            if (rawBooks.size > 1) {
+              LibraryDeduplicator.unifyForDisplay(rawBooks)
+            } else {
+              rawBooks.map {
+                LibraryDeduplicator.UnifiedBook(
+                  primary = it,
+                  sources = setOf(it.source),
+                  allBookIds = listOf(it.id),
+                  editionNumber = LibraryDeduplicator.extractEditionNumber(it),
+                  bundleName = it.bundleName,
+                  formats = it.formats,
+                )
+              }
+            }
           val matches =
-            dedupedBooks.map { book ->
+            dedupedUnified.map { unified ->
               MatchedBookInfo(
-                book = book,
-                titlesDiffer = normItem != TitleNormalizer.norm(book.title),
+                book = unified.primary,
+                titlesDiffer = normItem != TitleNormalizer.norm(unified.primary.title),
               )
             }
+          val matchedBookStatuses =
+            dedupedUnified.associate { unified ->
+              unified.primary.id to
+                (ReadingTracker.resolveForOwnedBook(unified, readingRecords)?.status ?: ReadingStatus.NONE)
+            }
+          val bundleItem =
+            BundleItem(
+              title = entity.title,
+              itemKey = entity.itemKey,
+              contentType = entity.contentType,
+              edition = entity.edition,
+              authors = entity.authors,
+            )
+          val readingStatus =
+            ReadingTracker.resolveForBundleItem(bundleItem, readingRecords)?.status ?: ReadingStatus.NONE
           val bucket = runCatching { MatchBucket.valueOf(entity.bucket) }.getOrDefault(MatchBucket.NOT_IN_LIBRARY)
           val verdict = runCatching { ItemVerdict.valueOf(entity.verdict) }.getOrDefault(ItemVerdict.UNJUDGED)
           BundleItemUiModel(
             entityId = entity.id,
             matched =
               MatchedBundleItem(
-                item =
-                  BundleItem(
-                    title = entity.title,
-                    itemKey = entity.itemKey,
-                    contentType = entity.contentType,
-                    edition = entity.edition,
-                    authors = entity.authors,
-                  ),
+                item = bundleItem,
                 bucket = bucket,
                 matches = matches,
                 verdict = verdict,
               ),
             bought = entity.bought,
+            readingStatus = readingStatus,
+            matchedBookStatuses = matchedBookStatuses,
           )
         }
 
@@ -225,10 +258,78 @@ class HumbleCheckRepository(
     dao.updateItemVerdict(itemEntityId, verdict.name)
   }
 
+  suspend fun setOwnedBookReadingStatus(
+    unified: LibraryDeduplicator.UnifiedBook,
+    status: ReadingStatus,
+  ) {
+    val existing = dao.getAllReadingStatuses().map { it.toDomain() }
+    val plan =
+      ReadingTracker.planStatusUpdate(
+        title = unified.primary.title,
+        authors = unified.primary.authors,
+        editionNumber = unified.editionNumber,
+        newStatus = status,
+        existingRecords = existing,
+        isBundleItem = false,
+      )
+    dao.applyReadingStatusUpdate(
+      deleteKeys = plan.deleteKeys,
+      upsert = plan.upsertRecord?.let { ReadingStatusEntity.fromDomain(it) },
+    )
+  }
+
+  suspend fun setBundleItemReadingStatus(
+    item: BundleItem,
+    status: ReadingStatus,
+  ) {
+    val existing = dao.getAllReadingStatuses().map { it.toDomain() }
+    val authorsList =
+      item.authors?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+    val editionNumber =
+      LibraryDeduplicator.extractEditionNumber(item.title, item.edition, item.itemKey)
+    val plan =
+      ReadingTracker.planStatusUpdate(
+        title = item.title,
+        authors = authorsList,
+        editionNumber = editionNumber,
+        newStatus = status,
+        existingRecords = existing,
+        isBundleItem = true,
+      )
+    dao.applyReadingStatusUpdate(
+      deleteKeys = plan.deleteKeys,
+      upsert = plan.upsertRecord?.let { ReadingStatusEntity.fromDomain(it) },
+    )
+  }
+
+  suspend fun setReadingRecordStatus(
+    record: ReadingRecord,
+    status: ReadingStatus,
+  ) {
+    if (status == ReadingStatus.NONE) {
+      dao.deleteReadingStatus(record.bookKey)
+    } else {
+      dao.upsertReadingStatus(
+        ReadingStatusEntity.fromDomain(
+          record.copy(status = status, updatedAt = System.currentTimeMillis())
+        )
+      )
+    }
+  }
+
+  suspend fun restoreReadingRecord(record: ReadingRecord) {
+    if (record.status == ReadingStatus.NONE) {
+      dao.deleteReadingStatus(record.bookKey)
+    } else {
+      dao.upsertReadingStatus(ReadingStatusEntity.fromDomain(record))
+    }
+  }
+
   suspend fun markItemsPurchased(bundleId: Long, itemEntityIds: List<Long>): Int {
     if (itemEntityIds.isEmpty()) return 0
     val items = dao.getBundleItems(bundleId).filter { it.id in itemEntityIds }
     if (items.isEmpty()) return 0
+    val bundle = dao.getBundle(bundleId)
 
     val existingPurchaseKeys =
       dao.getBooksBySource(BookSource.BUNDLE_PURCHASE.name)
@@ -249,6 +350,7 @@ class HumbleCheckRepository(
             authorsJoined = OwnedBookEntity.joinAuthors(authorsList),
             pubDate = item.edition,
             bundleId = bundleId,
+            bundleName = bundle?.name,
           )
         )
       }
@@ -408,6 +510,8 @@ class HumbleCheckRepository(
             title = r.title,
             authorsJoined = OwnedBookEntity.joinAuthors(r.authors),
             pubDate = r.pubDate,
+            bundleName = r.bundleName,
+            formatsJoined = OwnedBookEntity.joinFormats(r.formats),
           )
         }
       dao.replaceHumbleAccountSnapshot(entities)
@@ -495,6 +599,7 @@ class HumbleCheckRepository(
           title = r.title,
           authorsJoined = OwnedBookEntity.joinAuthors(r.authors),
           pubDate = r.pubDate,
+          formatsJoined = OwnedBookEntity.joinFormats(r.formats),
         )
       }
     dao.replaceCalibreSnapshot(entities)
