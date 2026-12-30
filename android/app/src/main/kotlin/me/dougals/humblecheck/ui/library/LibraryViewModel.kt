@@ -5,14 +5,17 @@ import android.net.Uri
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.dougals.humblecheck.HumbleCheckApp
+import me.dougals.humblecheck.UiMessage
 import me.dougals.humblecheck.core.BookSource
 import me.dougals.humblecheck.core.BundleGrouper
 import me.dougals.humblecheck.core.LibraryDeduplicator
@@ -51,8 +54,6 @@ data class LibraryUiState(
   val filter: LibraryFilter = LibraryFilter.ALL,
   val syncSettings: SyncSettings = SyncSettings(),
   val isSyncing: Boolean = false,
-  val statusMessage: String? = null,
-  val errorMessage: String? = null,
   val duplicateCount: Int = 0,
   val differentEditionOverlapCount: Int = 0,
 )
@@ -68,70 +69,60 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val groupByBundle: Boolean = false,
     val expandedBundleKeys: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
-    val statusMessage: String? = null,
-    val errorMessage: String? = null,
+  )
+
+  /** Everything derived from the books alone, so typing and filtering don't recompute it. */
+  private data class Catalog(
+    val byFilter: Map<LibraryFilter, List<LibraryDeduplicator.UnifiedBook>>,
+    val statuses: Map<LibraryDeduplicator.UnifiedBook, ReadingStatus>,
+    val dedupePlan: LibraryDeduplicator.DedupePlan,
   )
 
   private val local = MutableStateFlow(LocalState())
 
+  private val catalog =
+    combine(repository.ownedBooks, repository.readingRecords) { allBooks, readingRecords ->
+        fun unified(source: BookSource) =
+          LibraryDeduplicator.unifyForDisplay(allBooks.filter { it.source == source })
+
+        val byFilter =
+          mapOf(
+            LibraryFilter.ALL to LibraryDeduplicator.unifyForDisplay(allBooks),
+            LibraryFilter.CALIBRE to unified(BookSource.CALIBRE_SNAPSHOT),
+            LibraryFilter.HUMBLE to unified(BookSource.HUMBLE_ACCOUNT),
+            LibraryFilter.HUMBLE_ONLY to
+              LibraryDeduplicator.unifyForDisplay(LibraryDeduplicator.humbleOnlyBooks(allBooks)),
+            LibraryFilter.PURCHASED to unified(BookSource.BUNDLE_PURCHASE),
+            LibraryFilter.MANUAL to unified(BookSource.MANUAL),
+          )
+        Catalog(
+          byFilter = byFilter,
+          statuses =
+            byFilter.values.flatten().distinct().associateWith {
+              ReadingTracker.resolveForOwnedBook(it, readingRecords)?.status ?: ReadingStatus.NONE
+            },
+          dedupePlan = LibraryDeduplicator.buildDedupePlan(allBooks),
+        )
+      }
+      .flowOn(Dispatchers.Default)
+
   val uiState: StateFlow<LibraryUiState> =
-    combine(
-        repository.ownedBooks,
-        repository.readingRecords,
-        syncPrefs.settings,
-        local,
-      ) { allBooks, readingRecords, settings, st ->
+    combine(catalog, syncPrefs.settings, local) { books, settings, st ->
         val query = st.searchQuery.trim().lowercase()
-        val unifiedAll = LibraryDeduplicator.unifyForDisplay(allBooks)
-        val unifiedCalibre =
-          LibraryDeduplicator.unifyForDisplay(
-            allBooks.filter { it.source == BookSource.CALIBRE_SNAPSHOT }
-          )
-        val unifiedHumble =
-          LibraryDeduplicator.unifyForDisplay(
-            allBooks.filter { it.source == BookSource.HUMBLE_ACCOUNT }
-          )
-        val unifiedHumbleOnly =
-          LibraryDeduplicator.unifyForDisplay(LibraryDeduplicator.humbleOnlyBooks(allBooks))
-        val unifiedPurchased =
-          LibraryDeduplicator.unifyForDisplay(
-            allBooks.filter { it.source == BookSource.BUNDLE_PURCHASE }
-          )
-        val unifiedManual =
-          LibraryDeduplicator.unifyForDisplay(
-            allBooks.filter { it.source == BookSource.MANUAL }
-          )
-        val dedupePlan = LibraryDeduplicator.buildDedupePlan(allBooks)
-
-        val baseList: List<LibraryDeduplicator.UnifiedBook> =
-          when (st.filter) {
-            LibraryFilter.ALL -> unifiedAll
-            LibraryFilter.CALIBRE -> unifiedCalibre
-            LibraryFilter.HUMBLE -> unifiedHumble
-            LibraryFilter.HUMBLE_ONLY -> unifiedHumbleOnly
-            LibraryFilter.PURCHASED -> unifiedPurchased
-            LibraryFilter.MANUAL -> unifiedManual
-          }
-
-        val filtered =
-          (if (query.isEmpty()) {
-              baseList
-            } else {
-              baseList.filter { item ->
-                item.primary.title.lowercase().contains(query) ||
-                  item.primary.authors.any { it.lowercase().contains(query) } ||
-                  item.bundleName?.lowercase()?.contains(query) == true ||
-                  item.formats.any { it.lowercase().contains(query) }
-              }
-            })
-            .map { unified ->
-              LibraryBookItem(
-                unified = unified,
-                readingStatus =
-                  ReadingTracker.resolveForOwnedBook(unified, readingRecords)?.status
-                    ?: ReadingStatus.NONE,
-              )
+        val baseList = books.byFilter.getValue(st.filter)
+        val matching =
+          if (query.isEmpty()) {
+            baseList
+          } else {
+            baseList.filter { item ->
+              item.primary.title.lowercase().contains(query) ||
+                item.primary.authors.any { it.lowercase().contains(query) } ||
+                item.bundleName?.lowercase()?.contains(query) == true ||
+                item.formats.any { it.lowercase().contains(query) }
             }
+          }
+        val filtered =
+          matching.map { LibraryBookItem(it, books.statuses[it] ?: ReadingStatus.NONE) }
 
         val grouped =
           if (st.groupByBundle) {
@@ -142,25 +133,25 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             emptyList()
           }
 
+        fun count(filter: LibraryFilter) = books.byFilter.getValue(filter).size
+
         LibraryUiState(
           displayedBooks = filtered,
           groupedBooks = grouped,
           groupByBundle = st.groupByBundle,
           expandedBundleKeys = st.expandedBundleKeys,
-          uniqueCount = unifiedAll.size,
-          calibreCount = unifiedCalibre.size,
-          humbleCount = unifiedHumble.size,
-          humbleOnlyCount = unifiedHumbleOnly.size,
-          purchasedCount = unifiedPurchased.size,
-          manualCount = unifiedManual.size,
+          uniqueCount = count(LibraryFilter.ALL),
+          calibreCount = count(LibraryFilter.CALIBRE),
+          humbleCount = count(LibraryFilter.HUMBLE),
+          humbleOnlyCount = count(LibraryFilter.HUMBLE_ONLY),
+          purchasedCount = count(LibraryFilter.PURCHASED),
+          manualCount = count(LibraryFilter.MANUAL),
           searchQuery = st.searchQuery,
           filter = st.filter,
           syncSettings = settings,
           isSyncing = st.isSyncing,
-          statusMessage = st.statusMessage,
-          errorMessage = st.errorMessage,
-          duplicateCount = dedupePlan.duplicateIdsToRemove.size,
-          differentEditionOverlapCount = dedupePlan.keptDifferentEditionCount,
+          duplicateCount = books.dedupePlan.duplicateIdsToRemove.size,
+          differentEditionOverlapCount = books.dedupePlan.keptDifferentEditionCount,
         )
       }
       .stateIn(
@@ -190,19 +181,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun clearMessages() {
-    local.update { it.copy(statusMessage = null, errorMessage = null) }
+  private fun notify(text: String, undo: (suspend () -> Unit)? = null) {
+    app.messages.trySend(UiMessage(text, undo))
   }
 
   fun importSafUri(uri: Uri) {
-    runSync("Importing catalog...") {
+    runSync {
       val count = repository.importFromSafUri(uri)
       "Imported $count books from local file."
     }
   }
 
   fun resyncSavedSafFile() {
-    runSync("Re-syncing local file...") {
+    runSync {
       val count = repository.syncFromSavedSafFile()
       "Refreshed $count books from saved file."
     }
@@ -214,13 +205,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
       if (syncNow) {
         syncWebDav()
       } else {
-        local.update { it.copy(statusMessage = "WebDAV settings saved.", errorMessage = null) }
+        notify("WebDAV settings saved.")
       }
     }
   }
 
   fun syncWebDav() {
-    runSync("Syncing from WebDAV...") {
+    runSync {
       val count = repository.syncFromWebDav()
       "Synced $count books from WebDAV / URL."
     }
@@ -230,7 +221,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       val normalized = me.dougals.humblecheck.core.HumbleOrdersParser.normalizeCookieHeader(rawCookie)
       if (normalized.isBlank()) {
-        local.update { it.copy(errorMessage = "Session cookie cannot be empty.") }
+        notify("Session cookie cannot be empty.")
         return@launch
       }
       val cm = CookieManager.getInstance()
@@ -242,35 +233,26 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
       }
       cm.flush()
-      if (saveSession) {
-        syncPrefs.saveHumbleSession(normalized, null)
-      }
+      // The WebView now holds the cookie; unticked, the sync screen removes it again on leaving.
+      syncPrefs.setHumbleSignedIn(saveSession)
       onReady()
     }
   }
 
   fun onHumbleWebViewSynced(summary: HumbleCheckRepository.HumbleSyncSummary) {
-    local.update {
-      it.copy(
-        errorMessage = null,
-        statusMessage =
-          "Synced ${summary.ebooksImported} Humble ebooks (${summary.skippedNonEbooks} non-ebooks skipped).",
-      )
-    }
+    notify(
+      "Synced ${summary.ebooksImported} Humble ebooks (${summary.skippedNonEbooks} non-ebooks skipped)."
+    )
   }
 
   fun signOutHumble(clearCachedBooks: Boolean) {
     viewModelScope.launch {
       runCatching { CookieManager.getInstance().removeAllCookies(null) }
       repository.signOutHumbleAccount(clearCachedBooks)
-      local.update {
-        it.copy(
-          statusMessage =
-            if (clearCachedBooks) "Signed out of Humble and cleared cached ebooks."
-            else "Signed out of Humble (cached ebooks kept offline).",
-          errorMessage = null,
-        )
-      }
+      notify(
+        if (clearCachedBooks) "Signed out of Humble and cleared cached ebooks."
+        else "Signed out of Humble (cached ebooks kept offline)."
+      )
     }
   }
 
@@ -284,13 +266,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
   fun addManualBook(title: String, authors: String, pubDate: String?) {
     viewModelScope.launch {
       repository.addManualBook(title, authors, pubDate)
-      local.update { it.copy(statusMessage = "Added \"$title\" to library.") }
+      notify("Added \"$title\" to library.")
     }
   }
 
   fun deleteBook(bookId: Long) {
     viewModelScope.launch {
-      repository.deleteBook(bookId)
+      repository.deleteBook(bookId)?.let { notify("Book removed.", it) }
     }
   }
 
@@ -310,38 +292,18 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         } else {
           ""
         }
-      local.update {
-        it.copy(
-          statusMessage = "Removed $removed redundant Purchased entry(s) already synced in Calibre/Humble.$keptMsg",
-          errorMessage = null,
-        )
-      }
+      notify("Removed $removed redundant Purchased entry(s) already synced in Calibre/Humble.$keptMsg")
     }
   }
 
-  private fun runSync(pendingMessage: String, block: suspend () -> String) {
+  private fun runSync(block: suspend () -> String) {
     if (local.value.isSyncing) return
+    local.update { it.copy(isSyncing = true) }
     viewModelScope.launch {
-      local.update { it.copy(isSyncing = true, statusMessage = pendingMessage, errorMessage = null) }
       runCatching { block() }
-        .onSuccess { msg ->
-          local.update {
-            it.copy(
-              isSyncing = false,
-              statusMessage = msg,
-              errorMessage = null,
-            )
-          }
-        }
-        .onFailure { err ->
-          local.update {
-            it.copy(
-              isSyncing = false,
-              statusMessage = null,
-              errorMessage = err.message ?: "Sync failed.",
-            )
-          }
-        }
+        .onSuccess { notify(it) }
+        .onFailure { notify(it.message ?: "Sync failed.") }
+      local.update { it.copy(isSyncing = false) }
     }
   }
 }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.dougals.humblecheck.HumbleCheckApp
@@ -17,19 +18,28 @@ import me.dougals.humblecheck.core.ItemVerdict
 import me.dougals.humblecheck.core.ReadingStatus
 import me.dougals.humblecheck.data.CheckedBundleDetail
 
+sealed interface BundleDetailState {
+  data object Loading : BundleDetailState
+
+  data object Missing : BundleDetailState
+
+  data class Loaded(val detail: CheckedBundleDetail) : BundleDetailState
+}
+
 class BundleDetailViewModel(
   application: Application,
   private val bundleId: Long,
 ) : AndroidViewModel(application) {
   private val repository = (application as HumbleCheckApp).repository
 
-  val detail: StateFlow<CheckedBundleDetail?> =
+  val state: StateFlow<BundleDetailState> =
     repository
       .observeBundleDetail(bundleId)
+      .map { if (it == null) BundleDetailState.Missing else BundleDetailState.Loaded(it) }
       .stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = null,
+        initialValue = BundleDetailState.Loading,
       )
 
   private val _statusMessage = MutableStateFlow<String?>(null)
@@ -51,13 +61,6 @@ class BundleDetailViewModel(
       else ReadingStatus.PLAN_TO_READ
     viewModelScope.launch {
       repository.setBundleItemReadingStatus(item, nextStatus)
-    }
-  }
-
-  fun rematchAgainstLibrary() {
-    viewModelScope.launch {
-      repository.rematchBundle(bundleId)
-      _statusMessage.value = "Re-checked against current library."
     }
   }
 

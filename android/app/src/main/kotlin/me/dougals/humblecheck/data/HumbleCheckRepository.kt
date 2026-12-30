@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -18,17 +19,15 @@ import me.dougals.humblecheck.core.BundleItem
 import me.dougals.humblecheck.core.BundleMatcher
 import me.dougals.humblecheck.core.HumbleBundleParser
 import me.dougals.humblecheck.core.HumbleOrdersParser
+import me.dougals.humblecheck.core.HumbleUrls
 import me.dougals.humblecheck.core.ImportedBookRecord
 import me.dougals.humblecheck.core.ItemVerdict
 import me.dougals.humblecheck.core.LibraryDeduplicator
-import me.dougals.humblecheck.core.MatchBucket
-import me.dougals.humblecheck.core.MatchedBookInfo
 import me.dougals.humblecheck.core.MatchedBundleItem
 import me.dougals.humblecheck.core.OwnedBook
 import me.dougals.humblecheck.core.ReadingRecord
 import me.dougals.humblecheck.core.ReadingStatus
 import me.dougals.humblecheck.core.ReadingTracker
-import me.dougals.humblecheck.core.TitleNormalizer
 import me.dougals.humblecheck.data.db.BundleItemEntity
 import me.dougals.humblecheck.data.db.CheckedBundleEntity
 import me.dougals.humblecheck.data.db.HumbleCheckDao
@@ -75,81 +74,20 @@ class HumbleCheckRepository(
 
   fun observeBundleDetail(bundleId: Long): Flow<CheckedBundleDetail?> =
     combine(
-      dao.observeBundle(bundleId),
-      dao.observeBundleItems(bundleId),
-      dao.observeAllBooks(),
-      dao.observeAllReadingStatuses(),
-    ) { bundle, itemEntities, bookEntities, readingEntities ->
-      if (bundle == null) return@combine null
-      val bookMap = bookEntities.associateBy({ it.id }, { it.toDomain() })
-      val readingRecords = readingEntities.map { it.toDomain() }
-      val skipped = decodeSkippedMap(bundle.skippedJson)
-
-      val uiItems =
-        itemEntities.map { entity ->
-          val ids = decodeLongList(entity.matchedBookIdsJson)
-          val normItem = TitleNormalizer.norm(entity.title)
-          val rawBooks = ids.mapNotNull { id -> bookMap[id] }
-          val dedupedUnified =
-            if (rawBooks.size > 1) {
-              LibraryDeduplicator.unifyForDisplay(rawBooks)
-            } else {
-              rawBooks.map {
-                LibraryDeduplicator.UnifiedBook(
-                  primary = it,
-                  sources = setOf(it.source),
-                  allBookIds = listOf(it.id),
-                  editionNumber = LibraryDeduplicator.extractEditionNumber(it),
-                  bundleName = it.bundleName,
-                  formats = it.formats,
-                )
-              }
-            }
-          val matches =
-            dedupedUnified.map { unified ->
-              MatchedBookInfo(
-                book = unified.primary,
-                titlesDiffer = normItem != TitleNormalizer.norm(unified.primary.title),
-              )
-            }
-          val matchedBookStatuses =
-            dedupedUnified.associate { unified ->
-              unified.primary.id to
-                (ReadingTracker.resolveForOwnedBook(unified, readingRecords)?.status ?: ReadingStatus.NONE)
-            }
-          val bundleItem =
-            BundleItem(
-              title = entity.title,
-              itemKey = entity.itemKey,
-              contentType = entity.contentType,
-              edition = entity.edition,
-              authors = entity.authors,
-            )
-          val readingStatus =
-            ReadingTracker.resolveForBundleItem(bundleItem, readingRecords)?.status ?: ReadingStatus.NONE
-          val bucket = runCatching { MatchBucket.valueOf(entity.bucket) }.getOrDefault(MatchBucket.NOT_IN_LIBRARY)
-          val verdict = runCatching { ItemVerdict.valueOf(entity.verdict) }.getOrDefault(ItemVerdict.UNJUDGED)
-          BundleItemUiModel(
-            entityId = entity.id,
-            matched =
-              MatchedBundleItem(
-                item = bundleItem,
-                bucket = bucket,
-                matches = matches,
-                verdict = verdict,
-              ),
-            bought = entity.bought,
-            readingStatus = readingStatus,
-            matchedBookStatuses = matchedBookStatuses,
-          )
-        }
-
-      val summary = BundleMatcher.summarize(uiItems.map { it.matched }, skipped)
-      CheckedBundleDetail(bundle = bundle, items = uiItems, summary = summary)
-    }
+        dao.observeBundle(bundleId),
+        dao.observeBundleItems(bundleId),
+        dao.observeAllBooks(),
+        dao.observeAllReadingStatuses(),
+      ) { bundle, items, books, readings ->
+        bundle?.let { assembleBundleDetail(it, items, books, readings) }
+      }
+      .flowOn(Dispatchers.Default)
 
   suspend fun checkBundleUrl(rawUrl: String, ebooksOnly: Boolean): Long {
     val cleanUrl = extractFirstUrl(rawUrl) ?: rawUrl.trim()
+    require(HumbleUrls.isHumbleUrl(cleanUrl)) {
+      "Only https://www.humblebundle.com links can be checked."
+    }
     val html = httpClient.fetchHumbleBundleHtml(cleanUrl)
     val parsed = HumbleBundleParser.parseHtml(html)
     val bundleName = parsed.name?.takeIf { it.isNotBlank() } ?: cleanUrl
@@ -175,46 +113,6 @@ class HumbleCheckRepository(
       ebooksOnly = false,
       warning = null,
     )
-  }
-
-  suspend fun rematchBundle(bundleId: Long) {
-    val bundle = dao.getBundle(bundleId) ?: return
-    val existingItems = dao.getBundleItems(bundleId)
-    val previousVerdicts = existingItems.associate { it.title to it.verdict }
-    val previousBought = existingItems.associate { it.title to it.bought }
-    val rawItems =
-      existingItems.map {
-        BundleItem(
-          title = it.title,
-          itemKey = it.itemKey,
-          contentType = it.contentType,
-          edition = it.edition,
-          authors = it.authors,
-        )
-      }
-    val library = dao.getAllBooks().map { it.toDomain() }
-    val matchResult = BundleMatcher.match(bundle.name, rawItems, library, ebooksOnly = false)
-    val newEntities =
-      matchResult.items.map { m ->
-        BundleItemEntity(
-          bundleId = bundleId,
-          title = m.item.title,
-          itemKey = m.item.itemKey,
-          edition = m.item.edition,
-          authors = m.item.authors,
-          contentType = m.item.contentType,
-          bucket = m.bucket.name,
-          matchedBookIdsJson = json.encodeToString(m.matches.map { it.book.id }),
-          verdict =
-            if (m.bucket == MatchBucket.NOT_IN_LIBRARY) {
-              ItemVerdict.UNJUDGED.name
-            } else {
-              previousVerdicts[m.item.title] ?: ItemVerdict.UNJUDGED.name
-            },
-          bought = previousBought[m.item.title] ?: false,
-        )
-      }
-    dao.replaceBundleItems(bundleId, newEntities)
   }
 
   private suspend fun saveMatchedBundle(
@@ -245,8 +143,6 @@ class HumbleCheckRepository(
           edition = m.item.edition,
           authors = m.item.authors,
           contentType = m.item.contentType,
-          bucket = m.bucket.name,
-          matchedBookIdsJson = json.encodeToString(m.matches.map { it.book.id }),
           verdict = ItemVerdict.UNJUDGED.name,
           bought = false,
         )
@@ -333,13 +229,13 @@ class HumbleCheckRepository(
 
     val existingPurchaseKeys =
       dao.getBooksBySource(BookSource.BUNDLE_PURCHASE.name)
-        .map { TitleNormalizer.norm(it.title) }
+        .map { LibraryDeduplicator.purchaseKey(it.title, it.pubDate, it.externalId) }
         .toHashSet()
 
     val toInsert = mutableListOf<OwnedBookEntity>()
     for (item in items) {
-      val norm = TitleNormalizer.norm(item.title)
-      if (norm.isNotEmpty() && existingPurchaseKeys.add(norm)) {
+      val key = LibraryDeduplicator.purchaseKey(item.title, item.edition, item.itemKey)
+      if (key.isNotEmpty() && existingPurchaseKeys.add(key)) {
         val authorsList =
           item.authors?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
         toInsert.add(
@@ -364,8 +260,12 @@ class HumbleCheckRepository(
     return toInsert.size
   }
 
-  suspend fun deleteBundle(bundleId: Long) {
+  /** Deletes a check and returns the action that restores it. */
+  suspend fun deleteBundle(bundleId: Long): (suspend () -> Unit)? {
+    val bundle = dao.getBundle(bundleId) ?: return null
+    val items = dao.getBundleItems(bundleId)
     dao.deleteBundle(bundleId)
+    return { dao.saveBundleWithItems(bundle, items) }
   }
 
   suspend fun addManualBook(title: String, authors: String, pubDate: String?) {
@@ -383,8 +283,11 @@ class HumbleCheckRepository(
     )
   }
 
-  suspend fun deleteBook(bookId: Long) {
+  /** Deletes a book and returns the action that restores it. */
+  suspend fun deleteBook(bookId: Long): (suspend () -> Unit)? {
+    val book = dao.getBook(bookId) ?: return null
     dao.deleteBookById(bookId)
+    return { dao.insertBook(book) }
   }
 
   suspend fun deduplicateSources(): LibraryDeduplicator.DedupePlan {
@@ -396,34 +299,6 @@ class HumbleCheckRepository(
     return plan
   }
 
-  /**
-   * Finds BUNDLE_PURCHASE overlay books that are now present in the synced Calibre snapshot.
-   */
-  suspend fun countReconcilablePurchases(): Int {
-    return findReconcilablePurchaseIds().size
-  }
-
-  suspend fun reconcilePurchasedWithCalibre(): Int {
-    val ids = findReconcilablePurchaseIds()
-    if (ids.isNotEmpty()) {
-      dao.deleteBooksByIds(ids)
-    }
-    return ids.size
-  }
-
-  private suspend fun findReconcilablePurchaseIds(): List<Long> {
-    val syncedBases =
-      (dao.getBooksBySource(BookSource.CALIBRE_SNAPSHOT.name) +
-          dao.getBooksBySource(BookSource.HUMBLE_ACCOUNT.name))
-        .map { TitleNormalizer.base(it.title) }
-        .filter { it.isNotEmpty() }
-        .toHashSet()
-    if (syncedBases.isEmpty()) return emptyList()
-    return dao.getBooksBySource(BookSource.BUNDLE_PURCHASE.name)
-      .filter { TitleNormalizer.base(it.title) in syncedBases }
-      .map { it.id }
-  }
-
   // --- Humble Bundle Account Sync ---
 
   data class HumbleSyncSummary(
@@ -432,62 +307,9 @@ class HumbleCheckRepository(
     val skippedNonEbooks: Int,
   )
 
-  suspend fun syncHumbleAccountWithCookie(
-    rawCookieInput: String,
-    userAgent: String? = null,
-    saveSession: Boolean = true,
-    onProgress: (String) -> Unit = {},
-  ): HumbleSyncSummary =
-    withContext(Dispatchers.IO) {
-      val cookieHeader = HumbleOrdersParser.normalizeCookieHeader(rawCookieInput)
-      if (cookieHeader.isBlank()) {
-        throw IllegalArgumentException("Session cookie cannot be empty.")
-      }
-      onProgress("Fetching Humble order list...")
-      val keysJson = httpClient.fetchHumbleUserOrderList(cookieHeader, userAgent)
-      val gamekeys = HumbleOrdersParser.parseGamekeys(keysJson)
-      if (gamekeys.isEmpty()) {
-        if (saveSession) syncPreferences.saveHumbleSession(cookieHeader, userAgent)
-        dao.replaceHumbleAccountSnapshot(emptyList())
-        syncPreferences.recordHumbleSyncResult("0 orders found")
-        return@withContext HumbleSyncSummary(0, 0, 0)
-      }
-
-      val batches = mutableListOf<String>()
-      val chunks = gamekeys.chunked(40)
-      chunks.forEachIndexed { idx, chunk ->
-        val done = (idx * 40).coerceAtMost(gamekeys.size)
-        onProgress("Fetching orders $done / ${gamekeys.size}...")
-        batches.add(httpClient.fetchHumbleOrdersBatch(chunk, cookieHeader, userAgent))
-      }
-
-      saveHumbleSyncFromBatches(
-        orderBatchesJson = batches,
-        cookieHeader = if (saveSession) cookieHeader else null,
-        userAgent = userAgent,
-      )
-    }
-
-  suspend fun syncHumbleAccountFromSavedSession(
-    onProgress: (String) -> Unit = {},
-  ): HumbleSyncSummary {
-    val settings = syncPreferences.settings.first()
-    val cookie = syncPreferences.getHumbleCookie()
-    if (cookie.isBlank()) {
-      throw IllegalStateException("No saved Humble session. Sign in to Humble first.")
-    }
-    return syncHumbleAccountWithCookie(
-      rawCookieInput = cookie,
-      userAgent = settings.humbleUserAgent,
-      saveSession = false,
-      onProgress = onProgress,
-    )
-  }
-
   suspend fun saveHumbleSyncFromBatches(
     orderBatchesJson: List<String>,
-    cookieHeader: String?,
-    userAgent: String?,
+    staySignedIn: Boolean,
   ): HumbleSyncSummary =
     withContext(Dispatchers.IO) {
       var ordersScanned = 0
@@ -516,9 +338,7 @@ class HumbleCheckRepository(
         }
       dao.replaceHumbleAccountSnapshot(entities)
 
-      if (!cookieHeader.isNullOrBlank()) {
-        syncPreferences.saveHumbleSession(cookieHeader, userAgent)
-      }
+      syncPreferences.setHumbleSignedIn(staySignedIn)
       val msg = "Synced ${deduped.size} ebooks from $ordersScanned orders"
       syncPreferences.recordHumbleSyncResult(msg)
 
@@ -530,7 +350,7 @@ class HumbleCheckRepository(
     }
 
   suspend fun signOutHumbleAccount(clearCachedBooks: Boolean) {
-    syncPreferences.clearHumbleSession()
+    syncPreferences.setHumbleSignedIn(false)
     if (clearCachedBooks) {
       dao.deleteBooksBySource(BookSource.HUMBLE_ACCOUNT.name)
       syncPreferences.recordHumbleSyncResult("Signed out & cleared cached books")
@@ -552,7 +372,7 @@ class HumbleCheckRepository(
       val displayName = queryDisplayName(uri)
       val records =
         context.contentResolver.openInputStream(uri)?.use { stream ->
-          CalibreCatalogLoader.loadFromStream(context, stream, displayName)
+          CalibreCatalogLoader.loadFromStream(context.cacheDir, stream, displayName)
         } ?: throw IllegalStateException("Unable to open selected file.")
 
       applyCalibreSnapshot(records)
@@ -580,7 +400,7 @@ class HumbleCheckRepository(
       val fileHint = Uri.parse(url).lastPathSegment
       val records =
         httpClient.downloadCatalog(url, settings.webDavUsername, password) { stream ->
-          CalibreCatalogLoader.loadFromStream(context, stream, fileHint)
+          CalibreCatalogLoader.loadFromStream(context.cacheDir, stream, fileHint)
         }
       applyCalibreSnapshot(records)
       syncPreferences.recordSyncResult(
@@ -611,12 +431,6 @@ class HumbleCheckRepository(
         if (c.moveToFirst()) c.getString(0) else null
       }
     }.getOrNull()
-
-  private fun decodeSkippedMap(raw: String): Map<String, Int> =
-    runCatching { json.decodeFromString<Map<String, Int>>(raw) }.getOrDefault(emptyMap())
-
-  private fun decodeLongList(raw: String): List<Long> =
-    runCatching { json.decodeFromString<List<Long>>(raw) }.getOrDefault(emptyList())
 
   companion object {
     private val URL_REGEX = Regex("""https?://\S+""")

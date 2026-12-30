@@ -10,7 +10,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.syncDataStore by preferencesDataStore(name = "sync_settings")
+private val Context.syncDataStore by
+  preferencesDataStore(name = "sync_settings", produceMigrations = { listOf(HumbleSessionMigration) })
 
 data class SyncSettings(
   val safUri: String? = null,
@@ -23,7 +24,6 @@ data class SyncSettings(
   val lastSyncSource: String? = null,
   val lastSyncMessage: String? = null,
   val hasHumbleSession: Boolean = false,
-  val humbleUserAgent: String? = null,
   val humbleLastSyncEpochMs: Long? = null,
   val humbleLastSyncMessage: String? = null,
 )
@@ -39,8 +39,6 @@ class SyncPreferences(private val context: Context) {
     val LAST_SYNC_MS = longPreferencesKey("last_sync_ms")
     val LAST_SYNC_SOURCE = stringPreferencesKey("last_sync_source")
     val LAST_SYNC_MESSAGE = stringPreferencesKey("last_sync_message")
-    val HUMBLE_COOKIE_ENC = stringPreferencesKey("humble_cookie_enc")
-    val HUMBLE_USER_AGENT = stringPreferencesKey("humble_user_agent")
     val HUMBLE_LAST_SYNC_MS = longPreferencesKey("humble_last_sync_ms")
     val HUMBLE_LAST_SYNC_MESSAGE = stringPreferencesKey("humble_last_sync_message")
   }
@@ -57,8 +55,7 @@ class SyncPreferences(private val context: Context) {
         lastSyncEpochMs = prefs[Keys.LAST_SYNC_MS],
         lastSyncSource = prefs[Keys.LAST_SYNC_SOURCE],
         lastSyncMessage = prefs[Keys.LAST_SYNC_MESSAGE],
-        hasHumbleSession = !prefs[Keys.HUMBLE_COOKIE_ENC].isNullOrEmpty(),
-        humbleUserAgent = prefs[Keys.HUMBLE_USER_AGENT],
+        hasHumbleSession = prefs[HUMBLE_SIGNED_IN] ?: false,
         humbleLastSyncEpochMs = prefs[Keys.HUMBLE_LAST_SYNC_MS],
         humbleLastSyncMessage = prefs[Keys.HUMBLE_LAST_SYNC_MESSAGE],
       )
@@ -66,11 +63,6 @@ class SyncPreferences(private val context: Context) {
 
   suspend fun getWebDavPassword(): String {
     val enc = context.syncDataStore.data.first()[Keys.WEBDAV_PASSWORD_ENC].orEmpty()
-    return KeystoreCipher.decrypt(enc)
-  }
-
-  suspend fun getHumbleCookie(): String {
-    val enc = context.syncDataStore.data.first()[Keys.HUMBLE_COOKIE_ENC].orEmpty()
     return KeystoreCipher.decrypt(enc)
   }
 
@@ -99,23 +91,9 @@ class SyncPreferences(private val context: Context) {
     }
   }
 
-  suspend fun saveHumbleSession(cookieHeader: String, userAgent: String?) {
+  suspend fun setHumbleSignedIn(signedIn: Boolean) {
     context.syncDataStore.edit { prefs ->
-      if (cookieHeader.isBlank()) {
-        prefs.remove(Keys.HUMBLE_COOKIE_ENC)
-      } else {
-        prefs[Keys.HUMBLE_COOKIE_ENC] = KeystoreCipher.encrypt(cookieHeader)
-      }
-      if (!userAgent.isNullOrBlank()) {
-        prefs[Keys.HUMBLE_USER_AGENT] = userAgent
-      }
-    }
-  }
-
-  suspend fun clearHumbleSession() {
-    context.syncDataStore.edit { prefs ->
-      prefs.remove(Keys.HUMBLE_COOKIE_ENC)
-      prefs.remove(Keys.HUMBLE_USER_AGENT)
+      prefs[HUMBLE_SIGNED_IN] = signedIn
     }
   }
 

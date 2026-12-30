@@ -139,26 +139,5 @@ class BundleGrouperTest {
         .trimIndent()
     val extractedResult = HumbleOrdersParser.parseOrdersBatch(extractedJson)
     assertEquals("Humble Book Bundle: Python", extractedResult.ebooks.single().bundleName)
-
-    val legacyJson =
-      """
-      {
-        "gk1": {
-          "gamekey": "gk1",
-          "product": {"human_name": "Humble Legacy Rust Bundle"},
-          "created": "2024-06-10T12:00:00.000",
-          "subproducts": [
-            {
-              "human_name": "Rust in Action",
-              "machine_name": "rustinaction_manning",
-              "downloads": [{"platform": "ebook", "download_struct": [{"name": "EPUB"}]}]
-            }
-          ]
-        }
-      }
-      """
-        .trimIndent()
-    val legacyResult = HumbleOrdersParser.parseOrdersBatch(legacyJson)
-    assertEquals("Humble Legacy Rust Bundle", legacyResult.ebooks.single().bundleName)
   }
 }

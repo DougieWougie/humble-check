@@ -19,7 +19,8 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    handleIntent(intent)
+    // A recreated activity (rotation, theme change) has already handled its launch intent.
+    if (savedInstanceState == null) handleIntent(intent)
 
     enableEdgeToEdge()
     setContent {

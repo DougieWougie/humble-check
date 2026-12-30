@@ -209,8 +209,9 @@ under `android/` alongside the Python Claude Code skill:
     background sync).
   - **Humble Bundle account sync**: sign in via an in-app WebView (or paste a
     `_simpleauth_sess` session cookie) to import ebooks from your past Humble
-    orders—even bundles not yet downloaded into Calibre. Session cookies are
-    stored encrypted on-device with Android Keystore AES-256-GCM.
+    orders—even bundles not yet downloaded into Calibre. The session cookie
+    stays in the app's private WebView storage, which is excluded from backups; the
+    app itself only records that you are signed in.
   - **In-app purchase overlay**: mark a checked bundle (or selected titles) as
     purchased right on your phone so future checks count those titles as owned
     even before importing them into Calibre, and reconcile duplicates after your

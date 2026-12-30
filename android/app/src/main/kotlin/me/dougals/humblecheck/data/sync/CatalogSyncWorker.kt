@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.first
 import me.dougals.humblecheck.HumbleCheckApp
 
@@ -20,24 +21,32 @@ class CatalogSyncWorker(
   override suspend fun doWork(): Result {
     val app = applicationContext as? HumbleCheckApp ?: return Result.failure()
     val settings = app.syncPreferences.settings.first()
+    val source =
+      autoSyncSource(
+        settings.lastSyncSource,
+        hasWebDav = settings.webDavUrl.isNotBlank(),
+        hasFile = !settings.safUri.isNullOrBlank(),
+      ) ?: return Result.success()
     return try {
-      when {
-        settings.webDavUrl.isNotBlank() -> {
-          app.repository.syncFromWebDav()
-          Result.success()
-        }
-        !settings.safUri.isNullOrBlank() -> {
-          app.repository.syncFromSavedSafFile()
-          Result.success()
-        }
-        else -> Result.success()
+      when (source) {
+        SyncSource.WEBDAV -> app.repository.syncFromWebDav()
+        SyncSource.FILE -> app.repository.syncFromSavedSafFile()
       }
-    } catch (_: Exception) {
-      Result.retry()
+      Result.success()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      // Keep the last source, so the next run picks the same one.
+      app.syncPreferences.recordSyncResult(
+        source = settings.lastSyncSource.orEmpty(),
+        message = "Auto-sync failed: ${e.message ?: e.javaClass.simpleName}",
+      )
+      if (isTransient(e) && runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure()
     }
   }
 
   companion object {
+    private const val MAX_RETRIES = 3
     private const val WORK_NAME = "humblecheck_periodic_catalog_sync"
 
     fun schedule(context: Context, enabled: Boolean) {

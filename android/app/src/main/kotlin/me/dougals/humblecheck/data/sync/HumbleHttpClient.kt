@@ -6,11 +6,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-
-class HumbleAuthException(message: String) : IOException(message)
 
 class HumbleHttpClient {
   private val client: OkHttpClient =
@@ -36,64 +33,6 @@ class HumbleHttpClient {
       }
     }
 
-  suspend fun fetchHumbleUserOrderList(cookieHeader: String, userAgent: String? = null): String =
-    withContext(Dispatchers.IO) {
-      val request =
-        Request.Builder()
-          .url("https://www.humblebundle.com/api/v1/user/order")
-          .header("Cookie", cookieHeader)
-          .header("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: FIREFOX_UA)
-          .header("Accept", "application/json")
-          .header("X-Requested-With", "XMLHttpRequest")
-          .build()
-      client.newCall(request).execute().use { response ->
-        when (response.code) {
-          401, 403 ->
-            throw HumbleAuthException(
-              "Humble session expired or blocked (HTTP ${response.code}). Sign in again via WebView to refresh."
-            )
-          in 200..299 ->
-            response.body?.string() ?: throw IOException("Empty order list response from Humble")
-          else -> throw IOException("HTTP ${response.code} fetching Humble order list")
-        }
-      }
-    }
-
-  suspend fun fetchHumbleOrdersBatch(
-    gamekeys: List<String>,
-    cookieHeader: String,
-    userAgent: String? = null,
-  ): String =
-    withContext(Dispatchers.IO) {
-      val urlBuilder =
-        "https://www.humblebundle.com/api/v1/orders"
-          .toHttpUrl()
-          .newBuilder()
-          .addQueryParameter("all_tpkds", "true")
-      for (gk in gamekeys) {
-        urlBuilder.addQueryParameter("gamekeys", gk)
-      }
-      val request =
-        Request.Builder()
-          .url(urlBuilder.build())
-          .header("Cookie", cookieHeader)
-          .header("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: FIREFOX_UA)
-          .header("Accept", "application/json")
-          .header("X-Requested-With", "XMLHttpRequest")
-          .build()
-      client.newCall(request).execute().use { response ->
-        when (response.code) {
-          401, 403 ->
-            throw HumbleAuthException(
-              "Humble session expired or blocked (HTTP ${response.code}). Sign in again via WebView to refresh."
-            )
-          in 200..299 ->
-            response.body?.string() ?: throw IOException("Empty orders batch response from Humble")
-          else -> throw IOException("HTTP ${response.code} fetching Humble order details")
-        }
-      }
-    }
-
   suspend fun <T> downloadCatalog(
     url: String,
     username: String,
@@ -107,7 +46,7 @@ class HumbleHttpClient {
       }
       client.newCall(builder.build()).execute().use { response ->
         if (!response.isSuccessful) {
-          throw IOException("HTTP ${response.code} downloading catalog from server")
+          throw CatalogHttpException(response.code)
         }
         val body = response.body ?: throw IOException("Empty catalog response")
         consumer(body.byteStream())

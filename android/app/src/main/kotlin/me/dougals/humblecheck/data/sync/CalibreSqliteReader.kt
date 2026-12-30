@@ -1,6 +1,5 @@
 package me.dougals.humblecheck.data.sync
 
-import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import java.io.InputStream
@@ -16,17 +15,17 @@ object CalibreCatalogLoader {
   private val SQLITE_MAGIC = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
 
   fun loadFromStream(
-    context: Context,
+    cacheDir: File,
     input: InputStream,
     fileNameHint: String? = null,
   ): List<ImportedBookRecord> {
-    val tempFile = File.createTempFile("catalog_import_", ".tmp", context.cacheDir)
+    val tempFile = File.createTempFile("catalog_import_", ".tmp", cacheDir)
     try {
       tempFile.outputStream().use { out -> input.copyTo(out) }
       if (tempFile.length() == 0L) {
         throw IllegalArgumentException("Selected catalog file is empty.")
       }
-      return if (isSqliteFile(tempFile)) {
+      val records = if (isSqliteFile(tempFile)) {
         readCalibreMetadataDb(tempFile)
       } else {
         val text = tempFile.readText(Charsets.UTF_8)
@@ -38,6 +37,9 @@ object CalibreCatalogLoader {
           else -> CatalogParser.parseCsv(text)
         }
       }
+      // An empty snapshot would silently delete every synced Calibre book.
+      require(records.isNotEmpty()) { "No books found in the catalog." }
+      return records
     } finally {
       tempFile.delete()
       // Clean up any -shm / -wal files SQLite might have looked for

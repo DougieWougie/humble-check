@@ -3,7 +3,6 @@ package me.dougals.humblecheck.ui.humble
 import android.annotation.SuppressLint
 import android.util.Log
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -45,9 +44,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import java.util.Collections
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.dougals.humblecheck.HumbleCheckApp
+import me.dougals.humblecheck.core.HumbleUrls
 import me.dougals.humblecheck.data.HumbleCheckRepository
 
 private const val HUMBLE_ORIGIN = "https://www.humblebundle.com"
@@ -104,8 +108,8 @@ private val INSTALL_FETCH_HOOK_JS =
           clone.text().then(body => {
             if (body && body.length > 20 && body.length < 10000000) {
               window.__hcCapturedPayloads.push({ url: reqUrl, ct, body });
-              if (window.__hcLibraryAction && reqUrl.includes("/home/library") && window.HumbleBridge && window.HumbleBridge.onLibraryReady) {
-                window.HumbleBridge.onLibraryReady();
+              if (window.__hcLibraryAction && reqUrl.includes("/home/library") && window.HumbleBridge) {
+                window.HumbleBridge.postMessage(JSON.stringify({ type: "libraryReady" }));
               }
             }
           }).catch(() => {});
@@ -120,6 +124,15 @@ private val INSTALL_FETCH_HOOK_JS =
 private val SYNC_LIBRARY_JS =
   """
   (async function() {
+    const MAX_PAGES = 200;
+    const send = (type, data) => HumbleBridge.postMessage(JSON.stringify({ type, data: data || "" }));
+    const bridge = {
+      onProgress: m => send("progress", m),
+      onLog: m => send("log", m),
+      onBatch: m => send("batch", m),
+      onComplete: () => send("complete"),
+      onError: m => send("error", m)
+    };
     const EBOOK_PLATS = new Set(["ebook","epub","pdf","mobi","prc","azw","azw3","cbz","cbr","djvu","kobo","kindle"]);
     const NON_EBOOK_PLATS = new Set(["audio","audiobook","video","music","windows","mac","linux","android","asmjs","ios","steam","epic","gog","origin","uplay","battlenet","unitywasm","comedy","image"]);
     const NON_EBOOK_KEY_SUFFIX = /_(android|soundtrack|audio|mp3|flac|wav|windows|win|mac|osx|linux|video|software|steam|ost|apk|game)$/i;
@@ -364,6 +377,7 @@ private val SYNC_LIBRARY_JS =
           }
         }
         if (Array.isArray(cur.results)) {
+          stats.sawResults = true;
           for (const item of cur.results) {
             if (!item || typeof item !== "object") continue;
             const title = cleanRscValue(item.title) || cleanRscValue(item.human_name);
@@ -425,7 +439,7 @@ private val SYNC_LIBRARY_JS =
       return null;
     }
 
-    async function callLibraryAction(action, pageNum, platformFilter) {
+    async function callLibraryAction(action, pageNum) {
       const fd = new FormData();
       let prefix = "";
       let limitVal = 50;
@@ -461,9 +475,6 @@ private val SYNC_LIBRARY_JS =
           fd.append(k, v);
         }
       }
-      if (platformFilter) {
-        fd.append(prefix + "platform[]", platformFilter);
-      }
       const headers = {};
       for (const [k, v] of Object.entries(action.headers || {})) {
         if (k.toLowerCase() !== "content-type") headers[k] = v;
@@ -474,19 +485,19 @@ private val SYNC_LIBRARY_JS =
         headers,
         body: fd
       });
-      if (!resp.ok) return null;
+      if (!resp.ok) throw new Error("Humble returned HTTP " + resp.status + " for library page " + pageNum + ".");
       const body = await resp.text();
       const ct = (resp.headers && resp.headers.get("content-type")) || "";
       return ct.includes("json") ? [JSON.parse(body)] : parseRscPayload(body);
     }
 
     try {
-      HumbleBridge.onProgress("Checking Humble session...");
+      bridge.onProgress("Checking Humble session...");
       const statusResp = await fetch("/api/auth/session-status", { credentials: "include" }).catch(() => null);
       if (statusResp && statusResp.ok) {
         const st = await statusResp.json().catch(() => null);
         if (st && st.authenticated === false) {
-          HumbleBridge.onError("Not signed in yet — finish logging in first, then tap Sync Now.");
+          bridge.onError("Not signed in yet — finish logging in first, then tap Sync Now.");
           return;
         }
       }
@@ -496,8 +507,6 @@ private val SYNC_LIBRARY_JS =
       const stats = { skipped: 0, skippedPlatforms: {}, pagination: {}, sampleSkipped: [] };
       const action = window.__hcLibraryAction;
       const limitVal = getActionLimit(action);
-      let mode = "captured_only";
-      let scannedPages = 1;
 
       // 1. Extract captured unfiltered /home/library payloads first to read pagination metadata
       if (Array.isArray(window.__hcCapturedPayloads)) {
@@ -508,68 +517,43 @@ private val SYNC_LIBRARY_JS =
           }
         }
       }
-      const unfilteredTotalPages = computeTotalPages(stats.pagination, limitVal);
+      let totalPages = computeTotalPages(stats.pagination, limitVal);
+      let scannedPages = 1;
 
-      if (action && (unfilteredTotalPages === null || unfilteredTotalPages <= 40)) {
-        // 2a. Exhaustive unfiltered scan so no format (ebook/epub/pdf/mobi/prc/cbz/cbr/other) is missed
-        mode = "unfiltered_scan";
+      // The result replaces the saved Humble library, so anything short of every page is an error.
+      if (action) {
         let page = 1;
-        let maxPages = unfilteredTotalPages || 1;
-        let sawKnownTotal = unfilteredTotalPages !== null;
-        while (page <= Math.min(maxPages, 100)) {
-          HumbleBridge.onProgress(
-            "Scanning library page " + page + (sawKnownTotal ? " / " + maxPages : "") + " (" + books.length + " ebooks found)..."
+        let maxPages = totalPages || 1;
+        while (page <= maxPages) {
+          if (maxPages > MAX_PAGES) {
+            throw new Error("Library has more than " + MAX_PAGES + " pages; nothing was changed.");
+          }
+          bridge.onProgress(
+            "Scanning library page " + page + (totalPages !== null ? " / " + maxPages : "") + " (" + books.length + " ebooks found)..."
           );
           stats.pagination = {};
-          const pageRoots = await callLibraryAction(action, page, null).catch(() => null);
-          if (!pageRoots) break;
-          extractFromLibraryResponse(pageRoots, books, seen, stats);
+          stats.sawResults = false;
+          extractFromLibraryResponse(await callLibraryAction(action, page), books, seen, stats);
+          if (!stats.sawResults) {
+            throw new Error("Library page " + page + " could not be read; nothing was changed.");
+          }
           const discoveredTotal = computeTotalPages(stats.pagination, limitVal);
           if (discoveredTotal !== null && discoveredTotal > maxPages) {
             maxPages = discoveredTotal;
-            sawKnownTotal = true;
+            totalPages = discoveredTotal;
           }
-          if (stats.pagination.hasNextPage === true && page >= maxPages && page < 100) {
+          if (stats.pagination.hasNextPage === true && page >= maxPages) {
             maxPages = page + 1;
           }
           page++;
         }
-        scannedPages = Math.max(page - 1, 1);
-      } else if (action) {
-        // 2b. Large library (>40 pages): iterate through all ebook platform filters
-        mode = "platform_filters";
-        const filters = ["ebook", "epub", "pdf", "mobi", "cbz", "cbr"];
-        let totalFetchedPages = 0;
-        for (const pf of filters) {
-          stats.pagination = {};
-          const beforeCount = books.length;
-          HumbleBridge.onProgress("Querying Humble " + pf + " items (page 1)...");
-          const firstPage = await callLibraryAction(action, 1, pf).catch(() => null);
-          if (!firstPage) continue;
-          totalFetchedPages++;
-          extractFromLibraryResponse(firstPage, books, seen, stats);
-          const filterTotalPages = computeTotalPages(stats.pagination, limitVal) || 1;
-          const yielded = books.length > beforeCount;
-          const narrowed = filterTotalPages < unfilteredTotalPages;
-          if (yielded && narrowed && filterTotalPages > 1) {
-            const capPages = Math.min(filterTotalPages, 100);
-            for (let p = 2; p <= capPages; p++) {
-              HumbleBridge.onProgress(
-                "Syncing " + pf + " page " + p + " / " + capPages + " (" + books.length + " ebooks found)..."
-              );
-              const nextPage = await callLibraryAction(action, p, pf).catch(() => null);
-              if (!nextPage) break;
-              totalFetchedPages++;
-              extractFromLibraryResponse(nextPage, books, seen, stats);
-            }
-          }
-        }
-        scannedPages = Math.max(totalFetchedPages, 1);
+        scannedPages = page - 1;
+      } else if (totalPages !== 1 || stats.pagination.hasNextPage === true) {
+        throw new Error("Couldn't read your whole library; nothing was changed. Reload the page and try again.");
       }
 
-      HumbleBridge.onLog(JSON.stringify({
-        mode,
-        unfilteredTotalPages,
+      bridge.onLog(JSON.stringify({
+        totalPages,
         scannedPages,
         booksFound: books.length,
         skipped: stats.skipped,
@@ -579,27 +563,26 @@ private val SYNC_LIBRARY_JS =
       }));
 
       if (books.length > 0) {
-        HumbleBridge.onBatch(JSON.stringify({
+        bridge.onBatch(JSON.stringify({
           extractedBooks: books,
           ordersScanned: scannedPages,
           skippedNonEbooks: stats.skipped
         }));
-        HumbleBridge.onComplete();
+        bridge.onComplete();
         return;
       }
 
-      HumbleBridge.onError(
+      bridge.onError(
         "No ebooks found in your Humble library. Debug: " + JSON.stringify({
-          mode,
           hasAction: !!action,
-          unfilteredTotalPages,
+          totalPages,
           skipped: stats.skipped,
           skippedPlatforms: stats.skippedPlatforms,
           sampleSkipped: stats.sampleSkipped
         })
       );
     } catch (e) {
-      HumbleBridge.onError(String(e));
+      bridge.onError(String(e));
     }
   })();
   """
@@ -610,26 +593,31 @@ private val SYNC_LIBRARY_JS =
 @Composable
 fun HumbleLoginScreen(
   autoSync: Boolean = false,
+  saveSession: Boolean = true,
   onBack: () -> Unit,
   onSynced: (HumbleCheckRepository.HumbleSyncSummary) -> Unit,
 ) {
   val context = LocalContext.current
   val app = context.applicationContext as HumbleCheckApp
   val scope = rememberCoroutineScope()
+  val canSync = remember { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }
 
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
-  var cachedUserAgent by remember { mutableStateOf<String?>(null) }
   var pageLoading by remember { mutableStateOf(true) }
   var onLibraryPage by remember { mutableStateOf(false) }
   var isSyncing by remember { mutableStateOf(false) }
   var autoSyncStarted by remember { mutableStateOf(false) }
   var syncProgress by remember { mutableStateOf<String?>(null) }
-  var syncError by remember { mutableStateOf<String?>(null) }
+  var syncError by remember {
+    mutableStateOf(
+      if (canSync) null else "Update Android System WebView to sync your Humble library."
+    )
+  }
 
-  val batchesBuffer = remember { Collections.synchronizedList(mutableListOf<String>()) }
+  val batchesBuffer = remember { mutableListOf<String>() }
 
   fun triggerSync(wv: WebView?) {
-    if (wv == null || isSyncing) return
+    if (wv == null || isSyncing || !canSync) return
     batchesBuffer.clear()
     isSyncing = true
     syncError = null
@@ -637,79 +625,58 @@ fun HumbleLoginScreen(
     wv.evaluateJavascript(SYNC_LIBRARY_JS, null)
   }
 
-  val bridge = remember {
-    object {
-      @JavascriptInterface
-      fun onProgress(message: String) {
-        scope.launch { syncProgress = message }
-      }
-
-      @JavascriptInterface
-      fun onBatch(batchJson: String) {
-        batchesBuffer.add(batchJson)
-      }
-
-      @JavascriptInterface
-      fun onComplete() {
-        val snapshot = synchronized(batchesBuffer) { batchesBuffer.toList() }
-        val cookieHeader = CookieManager.getInstance().getCookie(HUMBLE_ORIGIN)
-        val ua = cachedUserAgent
-        scope.launch {
-          syncProgress = "Saving ebooks to offline library..."
-          runCatching {
-              app.repository.saveHumbleSyncFromBatches(
-                orderBatchesJson = snapshot,
-                cookieHeader = cookieHeader,
-                userAgent = ua,
-              )
-            }
-            .onSuccess { summary ->
-              isSyncing = false
-              onSynced(summary)
-            }
-            .onFailure { err ->
-              isSyncing = false
-              syncProgress = null
-              syncError = err.message ?: "Failed to save Humble library."
-            }
+  fun saveBooks() {
+    val snapshot = batchesBuffer.toList()
+    scope.launch {
+      syncProgress = "Saving ebooks to offline library..."
+      runCatching {
+          app.repository.saveHumbleSyncFromBatches(
+            orderBatchesJson = snapshot,
+            staySignedIn = saveSession,
+          )
         }
-      }
-
-      @JavascriptInterface
-      fun onLibraryReady() {
-        if (!autoSync) return
-        scope.launch {
-          if (!autoSyncStarted && !isSyncing && webViewRef != null) {
-            autoSyncStarted = true
-            triggerSync(webViewRef)
-          }
+        .onSuccess { summary ->
+          isSyncing = false
+          onSynced(summary)
         }
-      }
-
-      @JavascriptInterface
-      fun onLog(message: String) {
-        Log.d("HumbleSync", message)
-      }
-
-      @JavascriptInterface
-      fun onError(message: String) {
-        scope.launch {
+        .onFailure { err ->
           isSyncing = false
           syncProgress = null
-          syncError = message
+          syncError = err.message ?: "Failed to save Humble library."
         }
+    }
+  }
+
+  // Called on the UI thread, and only for messages from Humble's own origin.
+  fun onBridgeMessage(raw: String) {
+    val message = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+    val data = message["data"]?.jsonPrimitive?.content.orEmpty()
+    when (message["type"]?.jsonPrimitive?.content) {
+      "progress" -> syncProgress = data
+      "batch" -> batchesBuffer.add(data)
+      "complete" -> saveBooks()
+      "log" -> Log.d("HumbleSync", data)
+      "error" -> {
+        isSyncing = false
+        syncProgress = null
+        syncError = data
       }
+      "libraryReady" ->
+        if (autoSync && !autoSyncStarted && !isSyncing && webViewRef != null) {
+          autoSyncStarted = true
+          triggerSync(webViewRef)
+        }
     }
   }
 
   DisposableEffect(Unit) {
     onDispose {
       webViewRef?.apply {
-        removeJavascriptInterface("HumbleBridge")
         stopLoading()
         destroy()
       }
       webViewRef = null
+      if (!saveSession) CookieManager.getInstance().removeAllCookies(null)
     }
   }
 
@@ -781,8 +748,12 @@ fun HumbleLoginScreen(
               CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
               settings.javaScriptEnabled = true
               settings.domStorageEnabled = true
-              cachedUserAgent = settings.userAgentString
-              addJavascriptInterface(bridge, "HumbleBridge")
+              if (canSync) {
+                WebViewCompat.addWebMessageListener(this, "HumbleBridge", setOf(HUMBLE_ORIGIN)) {
+                  _, message, _, isMainFrame, _ ->
+                  if (isMainFrame) message.data?.let(::onBridgeMessage)
+                }
+              }
               webChromeClient = WebChromeClient()
               webViewClient =
                 object : WebViewClient() {
@@ -804,9 +775,7 @@ fun HumbleLoginScreen(
                     pageLoading = false
                     val currentUrl = url.orEmpty()
                     view?.evaluateJavascript(INSTALL_FETCH_HOOK_JS, null)
-                    onLibraryPage =
-                      currentUrl.startsWith(HUMBLE_ORIGIN) &&
-                        !currentUrl.contains("auth.humblebundle.com")
+                    onLibraryPage = HumbleUrls.isHumbleUrl(currentUrl)
                   }
                 }
               loadUrl(HUMBLE_LIBRARY_URL)

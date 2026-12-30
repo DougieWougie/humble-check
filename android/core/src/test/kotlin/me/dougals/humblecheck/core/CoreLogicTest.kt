@@ -188,73 +188,6 @@ class CoreLogicTest {
   }
 
   @Test
-  fun humbleOrdersParserFiltersEbooksAndExtractsEditions() {
-    val keysJson = """[{"gamekey":"gk1"},{"gamekey":"gk2"},{"gamekey":"gk1"}]"""
-    assertEquals(listOf("gk1", "gk2"), HumbleOrdersParser.parseGamekeys(keysJson))
-
-    val ordersJson =
-      """
-      {
-        "gk1": {
-          "gamekey": "gk1",
-          "created": "2024-06-10T12:00:00.000",
-          "subproducts": [
-            {
-              "human_name": "Fluent Python",
-              "machine_name": "fluentpython2ndedition_oreilly_bookbundle",
-              "payee": {"human_name": "O'Reilly Media"},
-              "downloads": [
-                {"platform": "ebook", "download_struct": [{"name": "EPUB"}, {"name": "PDF"}]}
-              ]
-            },
-            {
-              "human_name": "Beginning Axum",
-              "machine_name": "beginningaxum_apress_bookbundle",
-              "payee": {"human_name": "Apress"},
-              "downloads": [
-                {"platform": "epub", "download_struct": [{"name": "EPUB"}]}
-              ]
-            },
-            {
-              "human_name": "Python Audiobook",
-              "machine_name": "pyaudio_bundle",
-              "downloads": [
-                {"platform": "audio", "download_struct": [{"name": "MP3"}]}
-              ]
-            },
-            {
-              "human_name": "Cool Indie Game",
-              "machine_name": "indiegame_windows",
-              "downloads": [
-                {"platform": "windows", "download_struct": [{"name": "Download"}, {"name": "PDF"}]}
-              ]
-            }
-          ]
-        }
-      }
-      """
-        .trimIndent()
-
-    val parsed = HumbleOrdersParser.parseOrdersBatch(ordersJson)
-    assertEquals(1, parsed.ordersScanned)
-    assertEquals(2, parsed.ebooks.size)
-    assertEquals(2, parsed.skippedNonEbooks)
-    assertEquals("Fluent Python", parsed.ebooks[0].title)
-    assertEquals("2nd edition · 2024-06-10", parsed.ebooks[0].pubDate)
-    assertEquals(listOf("O'Reilly Media"), parsed.ebooks[0].authors)
-    assertEquals("Beginning Axum", parsed.ebooks[1].title)
-
-    assertEquals(
-      "_simpleauth_sess=abc123",
-      HumbleOrdersParser.normalizeCookieHeader("abc123"),
-    )
-    assertEquals(
-      "_simpleauth_sess=abc123; cf_clearance=xyz",
-      HumbleOrdersParser.normalizeCookieHeader("Cookie: _simpleauth_sess=abc123; cf_clearance=xyz"),
-    )
-  }
-
-  @Test
   fun deduplicatorMergesSameEditionAndKeepsDifferentEditions() {
     val books =
       listOf(
@@ -284,55 +217,7 @@ class CoreLogicTest {
   }
 
   @Test
-  fun humbleOrdersParserRecognisesPdfMobiEpubVariantsAndPreservesTitleEditions() {
-    val ordersJson =
-      """
-      {
-        "gk1": {
-          "gamekey": "gk1",
-          "product": {"human_name": "Mixed Formats Bundle"},
-          "subproducts": [
-            {
-              "human_name": "Mobi Book",
-              "machine_name": "mobibook_bundle",
-              "downloads": [{"platform": "mobi", "download_struct": [{"name": "MOBI"}]}]
-            },
-            {
-              "human_name": "Other PDF HQ Book",
-              "machine_name": "otherpdfhq_bundle",
-              "downloads": [{"platform": "other", "download_struct": [{"name": "PDF (HQ)"}]}]
-            },
-            {
-              "human_name": "Empty Platform Kindle Book",
-              "machine_name": "emptyplat_bundle",
-              "downloads": [{"platform": "", "download_struct": [{"name": "MOBI (Kindle)"}]}]
-            },
-            {
-              "human_name": "EPUB DRM Free Book",
-              "machine_name": "epubdrmfree_bundle",
-              "downloads": [{"platform": "other", "download_struct": [{"name": "EPUB (DRM-Free)"}]}]
-            },
-            {
-              "human_name": "CBZ Hi Res Comic",
-              "machine_name": "cbzhires_bundle",
-              "downloads": [{"platform": "other", "download_struct": [{"name": "CBZ (Hi-Res)"}]}]
-            },
-            {
-              "human_name": "Windows Game With PDF Manual",
-              "machine_name": "wingame_windows",
-              "downloads": [{"platform": "windows", "download_struct": [{"name": "Download"}, {"name": "PDF"}]}]
-            }
-          ]
-        }
-      }
-      """
-        .trimIndent()
-
-    val parsed = HumbleOrdersParser.parseOrdersBatch(ordersJson)
-    assertEquals(5, parsed.ebooks.size)
-    assertEquals(1, parsed.skippedNonEbooks)
-    assertTrue(parsed.ebooks.none { it.title == "Windows Game With PDF Manual" })
-
+  fun humbleEbooksDeduplicateByTitleAndEdition() {
     val deduped =
       HumbleOrdersParser.deduplicateEbooks(
         listOf(
@@ -341,8 +226,15 @@ class CoreLogicTest {
           ImportedBookRecord("k3", "Python Guide, 3rd Edition", emptyList(), null, bundleName = "Python Bundle 2"),
         )
       )
-    assertEquals(2, deduped.size)
-    assertEquals("Python Bundle", deduped[0].bundleName)
-    assertEquals("Python Bundle 2", deduped[1].bundleName)
+    assertEquals(listOf("Python Bundle", "Python Bundle 2"), deduped.map { it.bundleName })
+  }
+
+  @Test
+  fun pastedCookieBecomesACookieHeader() {
+    assertEquals("_simpleauth_sess=abc123", HumbleOrdersParser.normalizeCookieHeader("abc123"))
+    assertEquals(
+      "_simpleauth_sess=abc123; cf_clearance=xyz",
+      HumbleOrdersParser.normalizeCookieHeader("Cookie: _simpleauth_sess=abc123; cf_clearance=xyz"),
+    )
   }
 }

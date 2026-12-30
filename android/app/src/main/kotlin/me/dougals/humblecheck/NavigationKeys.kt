@@ -11,6 +11,6 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object SyncSettingsRoute : NavKey
 
-@Serializable data class HumbleLogin(val autoSync: Boolean = false) : NavKey
+@Serializable data class HumbleLogin(val autoSync: Boolean = false, val saveSession: Boolean = true) : NavKey
 
 @Serializable data class BundleDetail(val bundleId: Long) : NavKey
