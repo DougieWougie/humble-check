@@ -3,15 +3,19 @@ package me.dougals.humblecheck.ui.check
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.dougals.humblecheck.HumbleCheckApp
+import me.dougals.humblecheck.UiMessage
 import me.dougals.humblecheck.core.LibraryDeduplicator
 import me.dougals.humblecheck.data.HumbleCheckRepository
 import me.dougals.humblecheck.data.db.CheckedBundleEntity
@@ -44,15 +48,17 @@ class CheckViewModel(application: Application) : AndroidViewModel(application) {
   val uiState: StateFlow<CheckUiState> =
     combine(
         inputState,
-        repository.ownedBooks,
+        repository.ownedBooks
+          .map { LibraryDeduplicator.unifyForDisplay(it).size }
+          .flowOn(Dispatchers.Default),
         repository.checkedBundles,
-      ) { input, books, bundles ->
+      ) { input, bookCount, bundles ->
         CheckUiState(
           urlInput = input.urlInput,
           ebooksOnly = input.ebooksOnly,
           isChecking = input.isChecking,
           errorMessage = input.errorMessage,
-          bookCount = LibraryDeduplicator.unifyForDisplay(books).size,
+          bookCount = bookCount,
           recentBundles = bundles,
         )
       }
@@ -135,6 +141,10 @@ class CheckViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun deleteBundle(bundleId: Long) {
-    viewModelScope.launch { repository.deleteBundle(bundleId) }
+    viewModelScope.launch {
+      repository.deleteBundle(bundleId)?.let {
+        app.messages.trySend(UiMessage("Check removed.", it))
+      }
+    }
   }
 }

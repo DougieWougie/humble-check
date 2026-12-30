@@ -1,12 +1,15 @@
 package me.dougals.humblecheck
 
 import android.app.Application
+import kotlinx.coroutines.channels.Channel
 import me.dougals.humblecheck.data.HumbleCheckRepository
 import me.dougals.humblecheck.data.db.HumbleCheckDatabase
 import me.dougals.humblecheck.data.sync.HumbleHttpClient
 import me.dougals.humblecheck.data.sync.SyncPreferences
 
 class HumbleCheckApp : Application() {
+  val messages = Channel<UiMessage>(Channel.BUFFERED)
+
   lateinit var database: HumbleCheckDatabase
     private set
   lateinit var syncPreferences: SyncPreferences

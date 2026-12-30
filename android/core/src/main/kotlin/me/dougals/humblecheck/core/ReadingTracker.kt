@@ -39,9 +39,24 @@ object ReadingTracker {
   fun baseKey(title: String): String =
     TitleNormalizer.base(title).ifEmpty { title.trim().lowercase(Locale.ROOT) }
 
+  private fun titleKey(title: String): String =
+    TitleNormalizer.norm(title).ifEmpty { title.trim().lowercase(Locale.ROOT) }
+
   fun canonicalKey(title: String, editionNumber: Int?): String {
-    val base = baseKey(title)
-    return if (editionNumber != null) "$base|ed:$editionNumber" else base
+    val key = titleKey(title)
+    return if (editionNumber != null) "$key|ed:$editionNumber" else key
+  }
+
+  /**
+   * Records for this work. Matching is on the stored title rather than the stored key, so records
+   * written under older key formats still resolve.
+   */
+  private fun recordsFor(title: String, records: Collection<ReadingRecord>): List<ReadingRecord> {
+    val key = titleKey(title)
+    val exact = records.filter { titleKey(it.title) == key }
+    if (exact.isNotEmpty()) return exact
+    val related = records.filter { TitleNormalizer.sameWork(it.title, title) }
+    return if (related.distinctBy { titleKey(it.title) }.size == 1) related else emptyList()
   }
 
   fun canonicalKey(book: OwnedBook): String =
@@ -61,18 +76,13 @@ object ReadingTracker {
     editionNumber: Int?,
     records: Collection<ReadingRecord>,
   ): ReadingRecord? {
-    val base = baseKey(title)
-    if (base.isEmpty()) return null
-    val exactKey = canonicalKey(title, editionNumber)
-    records.firstOrNull { it.bookKey == exactKey }?.let { return it }
-
-    if (editionNumber != null) {
-      records.firstOrNull { it.bookKey == base && it.editionNumber == null }?.let { return it }
+    val candidates = recordsFor(title, records)
+    return if (editionNumber != null) {
+      candidates.firstOrNull { it.editionNumber == editionNumber }
+        ?: candidates.firstOrNull { it.editionNumber == null }
     } else {
-      val editionedMatches = records.filter { it.baseTitle == base && it.editionNumber != null }
-      if (editionedMatches.size == 1) return editionedMatches.single()
+      candidates.firstOrNull { it.editionNumber == null } ?: candidates.singleOrNull()
     }
-    return null
   }
 
   fun resolveForOwnedBook(
@@ -99,17 +109,20 @@ object ReadingTracker {
     item: BundleItem,
     records: Collection<ReadingRecord>,
   ): ReadingRecord? {
-    val base = baseKey(item.title)
-    if (base.isEmpty()) return null
-    val ed = LibraryDeduplicator.extractEditionNumber(item.title, item.edition, item.itemKey)
-    val exactKey = canonicalKey(item.title, ed)
-    records.firstOrNull { it.bookKey == exactKey }?.let { return it }
+    val edition =
+      LibraryDeduplicator.extractEditionNumber(item.title, item.edition, item.itemKey)
+    return resolveExact(item.title, edition, records)
+  }
 
-    if (ed == null) {
-      val editionedMatches = records.filter { it.baseTitle == base && it.editionNumber != null }
-      if (editionedMatches.size == 1) return editionedMatches.single()
-    }
-    return null
+  /** Like [resolveForOwnedBook], but a specific edition never inherits an editionless record. */
+  private fun resolveExact(
+    title: String,
+    editionNumber: Int?,
+    records: Collection<ReadingRecord>,
+  ): ReadingRecord? {
+    val candidates = recordsFor(title, records)
+    return candidates.firstOrNull { it.editionNumber == editionNumber }
+      ?: if (editionNumber == null) candidates.singleOrNull() else null
   }
 
   fun planStatusUpdate(
@@ -123,15 +136,7 @@ object ReadingTracker {
   ): StatusUpdatePlan {
     val matched =
       if (isBundleItem) {
-        val base = baseKey(title)
-        val exactKey = canonicalKey(title, editionNumber)
-        existingRecords.firstOrNull { it.bookKey == exactKey }
-          ?: if (editionNumber == null && base.isNotEmpty()) {
-            val editionedMatches = existingRecords.filter { it.baseTitle == base && it.editionNumber != null }
-            editionedMatches.singleOrNull()
-          } else {
-            null
-          }
+        resolveExact(title, editionNumber, existingRecords)
       } else {
         resolveForOwnedBook(title, editionNumber, existingRecords)
       }
@@ -187,7 +192,10 @@ object ReadingTracker {
 
     // First pass: exact canonical key matches
     for (record in activeRecords) {
-      val hit = unifiedByExactKey[record.bookKey]?.firstOrNull { it.primary.id !in claimedUnified }
+      val hit =
+        unifiedByExactKey[canonicalKey(record.title, record.editionNumber)]?.firstOrNull {
+          it.primary.id !in claimedUnified
+        }
       if (hit != null) {
         matchedByRecordKey[record.bookKey] = hit
         claimedUnified.add(hit.primary.id)
@@ -198,10 +206,11 @@ object ReadingTracker {
     for (record in activeRecords) {
       if (matchedByRecordKey.containsKey(record.bookKey)) continue
       val candidates =
-        unifiedByBase[record.baseTitle]
+        unifiedByBase[baseKey(record.title)]
           .orEmpty()
           .filter { u ->
             u.primary.id !in claimedUnified &&
+              TitleNormalizer.sameWork(u.primary.title, record.title) &&
               (record.editionNumber == null || u.editionNumber == null)
           }
       if (candidates.size == 1) {

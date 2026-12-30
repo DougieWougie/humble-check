@@ -1,5 +1,7 @@
 package me.dougals.humblecheck.ui.detail
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -21,7 +23,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -29,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -50,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,12 +67,7 @@ import me.dougals.humblecheck.core.ItemVerdict
 import me.dougals.humblecheck.core.MatchBucket
 import me.dougals.humblecheck.core.ReadingStatus
 import me.dougals.humblecheck.data.BundleItemUiModel
-import me.dougals.humblecheck.ui.theme.CandidateAmberContainerLight
-import me.dougals.humblecheck.ui.theme.CandidateAmberLight
-import me.dougals.humblecheck.ui.theme.NearSlateContainerLight
-import me.dougals.humblecheck.ui.theme.NearSlateLight
-import me.dougals.humblecheck.ui.theme.NewGreenContainerLight
-import me.dougals.humblecheck.ui.theme.NewGreenLight
+import me.dougals.humblecheck.ui.theme.bucketColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,7 +75,12 @@ fun BundleDetailScreen(
   viewModel: BundleDetailViewModel,
   onBack: () -> Unit,
 ) {
-  val detail by viewModel.detail.collectAsState()
+  val state by viewModel.state.collectAsState()
+  val detail = (state as? BundleDetailState.Loaded)?.detail
+  var onlyUnjudged by rememberSaveable { mutableStateOf(false) }
+  var showOwned by rememberSaveable { mutableStateOf(true) }
+  var showNear by rememberSaveable { mutableStateOf(true) }
+  var showMissing by rememberSaveable { mutableStateOf(true) }
   val statusMessage by viewModel.statusMessage.collectAsState()
   val snackbarHostState = remember { SnackbarHostState() }
   var showPurchaseDialog by remember { mutableStateOf(false) }
@@ -102,11 +107,6 @@ fun BundleDetailScreen(
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
           }
         },
-        actions = {
-          IconButton(onClick = viewModel::rematchAgainstLibrary) {
-            Icon(Icons.Filled.Refresh, contentDescription = "Re-check against library")
-          }
-        },
       )
     },
     snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -127,14 +127,27 @@ fun BundleDetailScreen(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Text("Loading bundle...")
+        if (state == BundleDetailState.Loading) {
+          CircularProgressIndicator()
+        } else {
+          Text("This check no longer exists.")
+          Spacer(Modifier.height(12.dp))
+          Button(onClick = onBack) { Text("Go back") }
+        }
       }
       return@Scaffold
     }
 
-    val ownedCandidates = current.items.filter { it.matched.bucket == MatchBucket.OWNED_CANDIDATE }
-    val nearItems = current.items.filter { it.matched.bucket == MatchBucket.NEAR }
-    val missingItems = current.items.filter { it.matched.bucket == MatchBucket.NOT_IN_LIBRARY }
+    val toJudge = current.summary.unjudgedCandidateCount
+    // The filter switches itself off once nothing is left to judge.
+    val triaging = onlyUnjudged && toJudge > 0
+    fun inBucket(bucket: MatchBucket) =
+      current.items.filter {
+        it.matched.bucket == bucket && (!triaging || it.matched.verdict == ItemVerdict.UNJUDGED)
+      }
+    val ownedCandidates = inBucket(MatchBucket.OWNED_CANDIDATE)
+    val nearItems = inBucket(MatchBucket.NEAR)
+    val missingItems = if (triaging) emptyList() else inBucket(MatchBucket.NOT_IN_LIBRARY)
 
     LazyColumn(
       modifier = Modifier.fillMaxSize().padding(padding),
@@ -149,14 +162,26 @@ fun BundleDetailScreen(
         )
       }
 
+      if (toJudge > 0) {
+        item {
+          FilterChip(
+            selected = triaging,
+            onClick = { onlyUnjudged = !triaging },
+            label = { Text("Still to judge ($toJudge)") },
+          )
+        }
+      }
+
       if (ownedCandidates.isNotEmpty()) {
         item {
           SectionHeader(
             title = "OWNED? (${ownedCandidates.size})",
             subtitle = "Title match — judge whether you already own this edition",
+            expanded = showOwned,
+            onToggle = { showOwned = !showOwned },
           )
         }
-        items(ownedCandidates, key = { it.entityId }) { item ->
+        items(if (showOwned) ownedCandidates else emptyList(), key = { it.entityId }) { item ->
           CandidateItemCard(
             item = item,
             isNear = false,
@@ -171,9 +196,11 @@ fun BundleDetailScreen(
           SectionHeader(
             title = "NEAR (${nearItems.size})",
             subtitle = "Token overlap only — usually distinct books that share words",
+            expanded = showNear,
+            onToggle = { showNear = !showNear },
           )
         }
-        items(nearItems, key = { it.entityId }) { item ->
+        items(if (showNear) nearItems else emptyList(), key = { it.entityId }) { item ->
           CandidateItemCard(
             item = item,
             isNear = true,
@@ -188,9 +215,11 @@ fun BundleDetailScreen(
           SectionHeader(
             title = "NOT IN LIBRARY (${missingItems.size})",
             subtitle = "No match — definitely new",
+            expanded = showMissing,
+            onToggle = { showMissing = !showMissing },
           )
         }
-        items(missingItems, key = { it.entityId }) { item ->
+        items(if (showMissing) missingItems else emptyList(), key = { it.entityId }) { item ->
           MissingItemCard(
             item = item,
             onTogglePlanToRead = { viewModel.togglePlanToRead(item.matched.item, item.readingStatus) },
@@ -302,13 +331,22 @@ private fun SummaryCard(
 }
 
 @Composable
-private fun SectionHeader(title: String, subtitle: String) {
-  Column(modifier = Modifier.padding(top = 4.dp)) {
-    Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    Text(
-      text = subtitle,
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun SectionHeader(title: String, subtitle: String, expanded: Boolean, onToggle: () -> Unit) {
+  Row(
+    modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(top = 4.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    Icon(
+      imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+      contentDescription = if (expanded) "Collapse section" else "Expand section",
     )
   }
 }
@@ -321,10 +359,8 @@ private fun CandidateItemCard(
   onSetVerdict: (ItemVerdict) -> Unit,
   onTogglePlanToRead: () -> Unit,
 ) {
-  val containerColor =
-    if (isNear) NearSlateContainerLight else CandidateAmberContainerLight
-  val accentColor =
-    if (isNear) NearSlateLight else CandidateAmberLight
+  val buckets = bucketColors(isSystemInDarkTheme())
+  val tone = if (isNear) buckets.near else buckets.candidate
 
   Card(
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -354,13 +390,13 @@ private fun CandidateItemCard(
         Text(
           text = metaParts.joinToString(" · "),
           style = MaterialTheme.typography.bodySmall,
-          color = accentColor,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
 
       Spacer(Modifier.height(8.dp))
       Surface(
-        color = containerColor.copy(alpha = 0.65f),
+        color = tone.container,
         shape = MaterialTheme.shapes.small,
         modifier = Modifier.fillMaxWidth(),
       ) {
@@ -384,7 +420,7 @@ private fun CandidateItemCard(
                 text = "${match.book.title}  [$sourceLabel]",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
-                color = accentColor,
+                color = tone.text,
                 modifier = Modifier.weight(1f, fill = false),
               )
               if (matchStatus != ReadingStatus.NONE) {
@@ -399,7 +435,7 @@ private fun CandidateItemCard(
               Text(
                 text = details.joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
-                color = accentColor.copy(alpha = 0.85f),
+                color = tone.text,
               )
             }
             if (match.titlesDiffer) {
@@ -407,7 +443,7 @@ private fun CandidateItemCard(
                 text = "Titles differ — check the edition",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.error,
+                color = tone.text,
               )
             }
           }
@@ -506,8 +542,9 @@ private fun MissingItemCard(
   item: BundleItemUiModel,
   onTogglePlanToRead: () -> Unit,
 ) {
+  val tone = bucketColors(isSystemInDarkTheme()).new
   Card(
-    colors = CardDefaults.cardColors(containerColor = NewGreenContainerLight.copy(alpha = 0.45f)),
+    colors = CardDefaults.cardColors(containerColor = tone.container),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Row(
@@ -520,7 +557,7 @@ private fun MissingItemCard(
           text = item.matched.item.title,
           style = MaterialTheme.typography.bodyMedium,
           fontWeight = FontWeight.Medium,
-          color = NewGreenLight,
+          color = tone.text,
         )
         val meta = listOfNotNull(item.matched.item.edition, item.matched.item.authors)
         if (meta.isNotEmpty()) {
@@ -528,7 +565,7 @@ private fun MissingItemCard(
           Text(
             text = meta.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
-            color = NewGreenLight.copy(alpha = 0.8f),
+            color = tone.text,
           )
         }
       }
@@ -554,7 +591,7 @@ private fun MissingItemCard(
         Icon(
           Icons.Filled.CheckCircle,
           contentDescription = "Purchased",
-          tint = NewGreenLight,
+          tint = tone.text,
           modifier = Modifier.size(18.dp),
         )
       }

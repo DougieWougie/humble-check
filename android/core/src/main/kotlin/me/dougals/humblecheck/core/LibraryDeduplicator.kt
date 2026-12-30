@@ -78,6 +78,13 @@ object LibraryDeduplicator {
       externalId = book.externalId,
     )
 
+  /** Identifies one purchasable book+edition. */
+  fun purchaseKey(title: String, edition: String?, externalId: String?): String {
+    val norm = TitleNormalizer.norm(title)
+    if (norm.isEmpty()) return ""
+    return "$norm|${extractEditionNumber(title, edition, externalId) ?: ""}"
+  }
+
   /**
    * Two records are considered the same book+edition if they share a non-empty base title
    * AND their known edition numbers do not conflict.
@@ -98,28 +105,32 @@ object LibraryDeduplicator {
         compareBy<OwnedBook> { SOURCE_PRIORITY[it.source] ?: 99 }
           .thenBy { it.title.lowercase() }
       )
-    val groups = LinkedHashMap<String, MutableList<OwnedBook>>()
+    // Normalised full title -> one group per distinct edition.
+    val byTitle = LinkedHashMap<String, MutableList<Group>>()
     for (book in sorted) {
-      val base = TitleNormalizer.base(book.title)
-      val ed = extractEditionNumber(book)
-      // Group by base title; if an existing group with the same base has a compatible edition, merge there
-      val existingKey =
-        if (base.isEmpty()) {
-          "id:${book.id}"
-        } else {
-          val exactEdKey = "$base|ed:${ed ?: "*"}"
-          val wildcardKey = "$base|ed:*"
-          when {
-            groups.containsKey(exactEdKey) -> exactEdKey
-            ed == null -> groups.keys.firstOrNull { it.startsWith("$base|ed:") } ?: wildcardKey
-            groups.containsKey(wildcardKey) -> wildcardKey
-            else -> exactEdKey
-          }
-        }
-      groups.getOrPut(existingKey) { mutableListOf() }.add(book)
+      val key = TitleNormalizer.norm(book.title).ifEmpty { "id:${book.id}" }
+      byTitle.getOrPut(key) { mutableListOf() }.addToEdition(extractEditionNumber(book), listOf(book))
     }
 
-    return groups.values
+    // A title with its subtitle left off joins the subtitled one, but only if there is exactly one.
+    val subtitledByBase = HashMap<String, MutableList<String>>()
+    for ((key, editions) in byTitle) {
+      val base = TitleNormalizer.base(editions.first().books.first().title)
+      if (base.isNotEmpty() && key != base) subtitledByBase.getOrPut(base) { mutableListOf() }.add(key)
+    }
+    for ((base, subtitled) in subtitledByBase) {
+      val bare = byTitle[base] ?: continue
+      val target = byTitle.getValue(subtitled.singleOrNull() ?: continue)
+      bare.forEach { target.addToEdition(it.edition, it.books) }
+      byTitle.remove(base)
+    }
+
+    val groups =
+      byTitle.values.flatten().map { group ->
+        group.books.sortedBy { SOURCE_PRIORITY[it.source] ?: 99 }
+      }
+
+    return groups
       .map { list ->
         val primary = list.first()
         UnifiedBook(
@@ -132,6 +143,17 @@ object LibraryDeduplicator {
         )
       }
       .sortedBy { it.primary.title.lowercase() }
+  }
+
+  private class Group(var edition: Int?, val books: MutableList<OwnedBook>)
+
+  private fun MutableList<Group>.addToEdition(edition: Int?, books: List<OwnedBook>) {
+    val group =
+      firstOrNull { it.edition == edition }
+        ?: firstOrNull { edition == null || it.edition == null }
+        ?: Group(edition, mutableListOf()).also { add(it) }
+    group.edition = group.edition ?: edition
+    group.books.addAll(books)
   }
 
   /**
@@ -162,7 +184,9 @@ object LibraryDeduplicator {
       val base = TitleNormalizer.base(book.title)
       if (base.isEmpty()) continue
 
-      val syncedHits = calibreByBase[base].orEmpty() + humbleByBase[base].orEmpty()
+      val syncedHits =
+        (calibreByBase[base].orEmpty() + humbleByBase[base].orEmpty())
+          .filter { TitleNormalizer.sameWork(it.title, book.title) }
       if (syncedHits.isNotEmpty()) {
         if (syncedHits.any { editionsCompatible(it, book) }) {
           toRemove.add(book.id)
@@ -183,14 +207,15 @@ object LibraryDeduplicator {
    * which Humble purchases have not been imported into Calibre yet).
    */
   fun humbleOnlyBooks(books: List<OwnedBook>): List<OwnedBook> {
-    val calibreBases =
+    val calibreByBase =
       books
         .filter { it.source == BookSource.CALIBRE_SNAPSHOT }
-        .map { TitleNormalizer.base(it.title) }
-        .filter { it.isNotEmpty() }
-        .toHashSet()
-    return books.filter {
-      it.source == BookSource.HUMBLE_ACCOUNT && TitleNormalizer.base(it.title) !in calibreBases
+        .groupBy { TitleNormalizer.base(it.title) }
+    return books.filter { book ->
+      book.source == BookSource.HUMBLE_ACCOUNT &&
+        calibreByBase[TitleNormalizer.base(book.title)]
+          .orEmpty()
+          .none { TitleNormalizer.sameWork(it.title, book.title) }
     }
   }
 }

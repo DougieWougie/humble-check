@@ -3,10 +3,12 @@ package me.dougals.humblecheck.ui.reading
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -50,8 +52,11 @@ class ReadingViewModel(application: Application) : AndroidViewModel(application)
   private val local = MutableStateFlow(LocalState())
 
   val uiState: StateFlow<ReadingUiState> =
-    combine(repository.readingRecords, repository.ownedBooks, local) { records, ownedBooks, st ->
-        val allTracked = ReadingTracker.buildReadingList(records, ownedBooks)
+    combine(
+        combine(repository.readingRecords, repository.ownedBooks, ReadingTracker::buildReadingList)
+          .flowOn(Dispatchers.Default),
+        local,
+      ) { allTracked, st ->
         val planToReadCount = allTracked.count { it.record.status == ReadingStatus.PLAN_TO_READ }
         val readCount = allTracked.count { it.record.status == ReadingStatus.READ }
         val query = st.searchQuery.trim().lowercase()

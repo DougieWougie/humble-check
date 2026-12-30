@@ -10,14 +10,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
@@ -43,6 +49,20 @@ fun MainNavigation(
   val libraryViewModel: LibraryViewModel = viewModel()
 
   val openBundleId by checkViewModel.openBundleEvent.collectAsState()
+  val app = LocalContext.current.applicationContext as HumbleCheckApp
+  val snackbarHostState = remember { SnackbarHostState() }
+
+  LaunchedEffect(Unit) {
+    for (message in app.messages) {
+      val result =
+        snackbarHostState.showSnackbar(
+          message = message.text,
+          actionLabel = message.undo?.let { "Undo" },
+          duration = SnackbarDuration.Long,
+        )
+      if (result == SnackbarResult.ActionPerformed) message.undo?.invoke()
+    }
+  }
 
   LaunchedEffect(incomingSharedText) {
     if (!incomingSharedText.isNullOrBlank()) {
@@ -68,6 +88,7 @@ fun MainNavigation(
     currentKey is CheckHome || currentKey is ReadingList || currentKey is LibrarySync
 
   Scaffold(
+    snackbarHost = { SnackbarHost(snackbarHostState) },
     bottomBar = {
       if (showBottomBar) {
         NavigationBar {
@@ -75,8 +96,7 @@ fun MainNavigation(
             selected = currentKey is CheckHome,
             onClick = {
               if (currentKey !is CheckHome) {
-                backStack.clear()
-                backStack.add(CheckHome)
+                backStack.switchTab(CheckHome)
               }
             },
             icon = { Icon(Icons.Filled.Search, contentDescription = "Check") },
@@ -86,8 +106,7 @@ fun MainNavigation(
             selected = currentKey is ReadingList,
             onClick = {
               if (currentKey !is ReadingList) {
-                backStack.clear()
-                backStack.add(ReadingList)
+                backStack.switchTab(ReadingList)
               }
             },
             icon = { Icon(Icons.Filled.Bookmarks, contentDescription = "Reading") },
@@ -97,8 +116,7 @@ fun MainNavigation(
             selected = currentKey is LibrarySync,
             onClick = {
               if (currentKey !is LibrarySync) {
-                backStack.clear()
-                backStack.add(LibrarySync)
+                backStack.switchTab(LibrarySync)
               }
             },
             icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Library") },
@@ -126,8 +144,7 @@ fun MainNavigation(
               viewModel = checkViewModel,
               onOpenBundle = { id -> backStack.add(BundleDetail(id)) },
               onGoToLibrary = {
-                backStack.clear()
-                backStack.add(LibrarySync)
+                backStack.switchTab(LibrarySync)
               },
               onOpenSettings = { backStack.add(SyncSettingsRoute) },
             )
@@ -136,8 +153,7 @@ fun MainNavigation(
             ReadingScreen(
               viewModel = readingViewModel,
               onGoToLibrary = {
-                backStack.clear()
-                backStack.add(LibrarySync)
+                backStack.switchTab(LibrarySync)
               },
             )
           }
@@ -152,12 +168,15 @@ fun MainNavigation(
               viewModel = libraryViewModel,
               onBack = { backStack.removeLastOrNull() },
               onOpenHumbleLogin = { backStack.add(HumbleLogin(autoSync = false)) },
-              onQuickSyncHumble = { backStack.add(HumbleLogin(autoSync = true)) },
+              onQuickSyncHumble = { saveSession ->
+                backStack.add(HumbleLogin(autoSync = true, saveSession = saveSession))
+              },
             )
           }
           entry<HumbleLogin> { key ->
             HumbleLoginScreen(
               autoSync = key.autoSync,
+              saveSession = key.saveSession,
               onBack = { backStack.removeLastOrNull() },
               onSynced = { summary ->
                 libraryViewModel.onHumbleWebViewSynced(summary)
@@ -179,4 +198,11 @@ fun MainNavigation(
         },
     )
   }
+}
+
+/** Keeps Check at the bottom of the stack, so Back from another tab returns to it. */
+internal fun MutableList<NavKey>.switchTab(tab: NavKey) {
+  clear()
+  add(CheckHome)
+  if (tab != CheckHome) add(tab)
 }

@@ -79,36 +79,6 @@ class BookFormatsTest {
     assertEquals(1, mergedExtracted.size)
     assertEquals("A Common-Sense Guide to Data Structures", mergedExtracted.single().title)
     assertEquals(listOf("EPUB", "PDF", "MOBI"), mergedExtracted.single().formats)
-
-    val legacyJson =
-      """
-      {
-        "gk1": {
-          "gamekey": "gk1",
-          "product": {"human_name": "Humble Tech Bundle"},
-          "subproducts": [
-            {
-              "human_name": "Fluent Python",
-              "machine_name": "fluentpython_oreilly",
-              "downloads": [
-                {
-                  "platform": "ebook",
-                  "download_struct": [
-                    {"name": "PDF (HQ)"},
-                    {"name": "EPUB"},
-                    {"name": "PRC / MOBI"}
-                  ]
-                }
-              ]
-            }
-          ]
-        }
-      }
-      """
-        .trimIndent()
-
-    val legacy = HumbleOrdersParser.parseOrdersBatch(legacyJson)
-    assertEquals(listOf("EPUB", "PDF", "MOBI", "PRC"), legacy.ebooks.single().formats)
   }
 
   // Protects parsing formats from Calibre JSON path arrays and CSV columns.

@@ -62,7 +62,7 @@ fun SyncSettingsScreen(
   viewModel: LibraryViewModel,
   onBack: () -> Unit,
   onOpenHumbleLogin: () -> Unit,
-  onQuickSyncHumble: () -> Unit,
+  onQuickSyncHumble: (saveSession: Boolean) -> Unit,
 ) {
   val state by viewModel.uiState.collectAsState()
   var showWebDavDialog by remember { mutableStateOf(false) }
@@ -101,7 +101,6 @@ fun SyncSettingsScreen(
           onConfigureWebDav = { showWebDavDialog = true },
           onSyncWebDav = viewModel::syncWebDav,
           onToggleAutoSync = viewModel::setAutoSyncWifi,
-          onDismissMessages = viewModel::clearMessages,
         )
       }
 
@@ -109,7 +108,7 @@ fun SyncSettingsScreen(
         HumbleAccountCard(
           state = state,
           onSignInWebView = onOpenHumbleLogin,
-          onSyncSavedSession = onQuickSyncHumble,
+          onSyncSavedSession = { onQuickSyncHumble(true) },
           onPasteCookie = { showPasteCookieDialog = true },
           onSignOut = { showSignOutHumbleDialog = true },
         )
@@ -170,7 +169,9 @@ fun SyncSettingsScreen(
       onDismiss = { showPasteCookieDialog = false },
       onSync = { rawCookie, saveSession ->
         showPasteCookieDialog = false
-        viewModel.applyPastedCookieForWebView(rawCookie, saveSession, onReady = onQuickSyncHumble)
+        viewModel.applyPastedCookieForWebView(rawCookie, saveSession) {
+          onQuickSyncHumble(saveSession)
+        }
       },
     )
   }
@@ -180,7 +181,7 @@ fun SyncSettingsScreen(
       onDismissRequest = { showSignOutHumbleDialog = false },
       title = { Text("Sign Out of Humble") },
       text = {
-        Text("Clear your saved Humble session cookie? You can keep your synced Humble ebooks cached offline or remove them too.")
+        Text("Sign out of Humble? You can keep your synced Humble ebooks cached offline or remove them too.")
       },
       confirmButton = {
         Button(
@@ -285,7 +286,6 @@ private fun SyncOverviewCard(
   onConfigureWebDav: () -> Unit,
   onSyncWebDav: () -> Unit,
   onToggleAutoSync: (Boolean) -> Unit,
-  onDismissMessages: () -> Unit,
 ) {
   val settings = state.syncSettings
   Card(modifier = Modifier.fillMaxWidth()) {
@@ -371,35 +371,6 @@ private fun SyncOverviewCard(
         }
       }
 
-      if (state.statusMessage != null) {
-        Spacer(Modifier.height(8.dp))
-        Text(
-          text = state.statusMessage,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.secondary,
-        )
-      }
-
-      if (state.errorMessage != null) {
-        Spacer(Modifier.height(8.dp))
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = state.errorMessage,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onErrorContainer,
-              modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onDismissMessages) { Text("OK") }
-          }
-        }
-      }
     }
   }
 }
@@ -418,7 +389,7 @@ private fun PasteHumbleCookieDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-          "Paste a full Cookie header (or session cookie) from a signed-in browser session on humblebundle.com. Stored encrypted on-device only.",
+          "Paste a full Cookie header (or session cookie) from a signed-in browser session on humblebundle.com. It stays in the app's private browser storage, which is left out of backups.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -434,7 +405,7 @@ private fun PasteHumbleCookieDialog(
         Row(verticalAlignment = Alignment.CenterVertically) {
           Checkbox(checked = saveSession, onCheckedChange = { saveSession = it })
           Text(
-            "Save encrypted for 1-tap re-sync",
+            "Stay signed in for 1-tap re-sync",
             style = MaterialTheme.typography.bodySmall,
           )
         }

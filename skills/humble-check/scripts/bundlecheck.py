@@ -23,7 +23,10 @@ import argparse, json, os, re, sqlite3, sys, unicodedata
 import urllib.request
 from collections import defaultdict
 
-STOP = r'\b(the|a|an|and|edition|ed|revised|updated|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th)\b'
+STOP = r'\b(the|a|an|and|edition|ed|revised|updated)\b'
+# Ordinals are only noise when they number an edition.
+ORDINAL_EDITION = (r'\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(st|nd|rd|th))'
+                   r'\s+(?=((revised|updated)\s+)?(edition|ed)\b)')
 
 UA = 'Mozilla/5.0 (X11; Linux x86_64; rv:129.0) Gecko/20100101 Firefox/129.0'
 
@@ -31,8 +34,10 @@ UA = 'Mozilla/5.0 (X11; Linux x86_64; rv:129.0) Gecko/20100101 Firefox/129.0'
 def norm(s):
     s = unicodedata.normalize('NFKD', s or '')
     s = ''.join(c for c in s if not unicodedata.combining(c))
-    s = re.sub(r'[^a-z0-9]+', ' ', s.lower())
-    s = re.sub(STOP, ' ', s)
+    s = re.sub(r'(?<=[a-z])\+\+', ' plusplus ', s.lower())
+    s = re.sub(r'(?<![a-z0-9])([a-z])#', r'\1 sharp ', s)
+    s = re.sub(r'[^a-z0-9]+', ' ', s)
+    s = re.sub(STOP, ' ', re.sub(ORDINAL_EDITION, '', s))
     return ' '.join(s.split())
 
 

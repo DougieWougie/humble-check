@@ -22,8 +22,8 @@ interface HumbleCheckDao {
   @Query("SELECT * FROM owned_books WHERE source = :source")
   suspend fun getBooksBySource(source: String): List<OwnedBookEntity>
 
-  @Query("SELECT COUNT(*) FROM owned_books")
-  fun observeBookCount(): Flow<Int>
+  @Query("SELECT * FROM owned_books WHERE id = :bookId")
+  suspend fun getBook(bookId: Long): OwnedBookEntity?
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertBooks(books: List<OwnedBookEntity>)
